@@ -30,8 +30,11 @@ Live 12.4.16.
   pass, was overwritten by the analysis afterwards). It sets the end when
   the tempo Live then reads gives the length asked (within 0.1 %, read from
   end_marker), and otherwise says what Live read and why it could not be
-  fitted; a clip Live already read at another tempo, or one played
-  unwarped, is not waited for. An
+  fitted; a clip Live already read (even within 1e-4 of the set's tempo:
+  only an end_marker exactly at the file's length at the set's tempo counts
+  as unread), or one played unwarped, is not waited for. A generated loop
+  Live reads at another tempo than its prompt's is said in `notes`, not as
+  an error. An
   unwarped clip (`warping=false`, such as `build_tracks`' stems) is no
   longer reported as not fitted when Live warped it at the set's tempo.
 - **A Classic Simpler whose notes outlast its sample gets S Loop On** in

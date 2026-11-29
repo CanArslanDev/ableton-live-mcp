@@ -835,6 +835,31 @@ def test_a_fit_at_the_sets_tempo_waits_for_lives_analysis(empty_live, tmp_path, 
     assert "errors" not in report and any("not analysed" in n for n in report["notes"]), report
 
 
+def test_a_clip_live_read_near_the_sets_tempo_is_not_waited_for(empty_live, tmp_path,
+                                                                 monkeypatch):
+    """Re-review R7: Live's own reading can be within 1e-4 of the set's
+    tempo (152.99 at 153: 6.5e-5); only an end_marker exactly at the file's
+    length at the set's tempo is a clip Live has not analysed."""
+    import time
+    from MCP_Server import fake_live
+
+    call = empty_live
+    song = call.simulator.song
+    song.tempo = 153.0
+    monkeypatch.setattr(extended_tools, "WARP_WAIT_S", 1.0)
+    monkeypatch.setattr(extended_tools, "WARP_POLL_S", 0.05)
+    loop = _loop(tmp_path, "stem.wav", 153.0, 16.0)
+    monkeypatch.setitem(fake_live.ANALYSIS_DELAY, str(loop), 0.0)  # analysed already
+    monkeypatch.setitem(fake_live.FILE_TEMPOS, str(loop), 152.99)
+    began = time.monotonic()
+    result = call("build_tracks", tracks=[{"name": "S", "kind": "audio", "audio_clips": [
+        {"file": str(loop), "warping": True, "bpm": 153}]}])
+    row = result["tracks"][0]
+    assert time.monotonic() - began < 0.8 and result["ok"], result
+    assert "audio_clip_notes" not in row, row
+    assert row["audio_clips"][0]["end_time"] == 16.0
+
+
 def test_a_fit_does_not_wait_where_nothing_will_change(empty_live, tmp_path, monkeypatch):
     """Review: unwarped (warping=false) or already read at another tempo
     (the .asd there) a clip is not waited for; a build waits once in all."""

@@ -2118,6 +2118,44 @@ def test_build_tracks_loops_a_simpler_whose_notes_outlast_its_sample(live_server
     assert "S Loop Off it goes silent" in rows["Kept off"]["warnings"][0]
 
 
+def test_a_generated_loop_live_reads_at_another_tempo_is_a_note(live_server, fake_musicgen,
+                                                              monkeypatch):
+    """MusicGen follows a prompt's tempo only roughly: a take Live reads at
+    another tempo by one marker cannot be fitted, which is said in notes,
+    not as an error."""
+    class Every(dict):
+        def __init__(self, value):
+            super().__init__()
+            self.value = value
+
+        def get(self, key, default=None):
+            return self.value
+
+    monkeypatch.setattr(fake_live, "ANALYSIS_DELAY", Every(0.0))  # read at once
+    monkeypatch.setattr(fake_live, "FILE_TEMPOS", Every(100.0))
+    _script, call = live_server
+    placed = call("generate_audio", prompt="dusty lo-fi drum loop", seconds=4,
+                  track="Vox")["placed"]
+    assert "errors" not in placed, placed
+    assert any("at 100.00 BPM" in n and "not fitted" in n for n in placed["notes"]), placed
+
+
+def test_build_tracks_checks_voices_before_building(live_server, tmp_path):
+    import numpy as np
+    import soundfile as sf
+    script, call = live_server
+    before = len(script._song.tracks)
+    pad = tmp_path / "pad.wav"
+    sf.write(pad, np.zeros(4410), 44100)
+    with pytest.raises(Exception, match="voices is a whole number"):
+        call("build_tracks", tracks=[{"name": "A", "instrument": "Operator"},
+                                     {"name": "B", "instrument": {"sample_path": str(pad)},
+                                      "voices": "mono"}])
+    assert len(script._song.tracks) == before
+    result = call("build_tracks", tracks=[{"name": "Op", "instrument": "Operator", "voices": 1}])
+    assert "voices is a Simpler's" in result["tracks"][0]["warnings"][0], result
+
+
 def test_long_notes_are_judged_on_a_playback_mode_sent_as_an_enum(live_server, tmp_path,
                                                                   monkeypatch):
     """The script sends a Live enum as {"$enum", "value"}; Simpler's

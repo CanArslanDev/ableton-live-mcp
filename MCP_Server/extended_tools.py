@@ -2307,6 +2307,9 @@ WARP_POLL_S = 0.5
 # wanted: 0.0065 %), not from the shadow marker 1/32 beat on, whose sample
 # time is too short to give the tempo within 0.1 %
 ONE_MARKER_TOLERANCE = 0.001
+# How close a one-marker clip's end_marker must be to the file's length at the
+# set's tempo to be taken for one Live has not analysed (unread_by_live)
+UNREAD_EXACT = 1e-6
 
 
 def split_markers(markers: list[dict]) -> tuple[list[dict], dict | None]:
@@ -2457,12 +2460,17 @@ def fit_audio_clip(clip: str, warping: bool | None = None, bars: float | None = 
     real, _shadow = split_markers(markers)
 
     def unread_by_live(marks: list[dict], what: dict) -> bool:
-        """Warped by its start marker alone at exactly the set's tempo: how
-        Live 12.4.16 brings in a file it has not analysed yet (its own
-        reading is never that exact)."""
-        now = marker_bpm(marks, seconds, what.get("end_marker"))
-        return len(split_markers(marks)[0]) == 1 and now is not None \
-            and abs(now / tempo - 1) < 1e-4
+        """Warped by its start marker alone, its end_marker the file's length
+        at exactly the set's tempo: how Live 12.4.16 brings in a file it has
+        not analysed yet (125.4902 beats, 75.2941 s at 100 BPM). Within
+        UNREAD_EXACT, a float32's rounding; Live's own readings were further
+        off (191.9875 against 192 beats at 153 BPM: 6.5e-5)."""
+        real = split_markers(marks)[0]
+        end = what.get("end_marker")
+        if len(real) != 1 or not seconds or not isinstance(end, (int, float)):
+            return False
+        at_set = (seconds - real[0]["sample_time"]) * tempo / 60.0
+        return abs(float(end) - real[0]["beat_time"] - at_set) <= UNREAD_EXACT * at_set
 
     if target and warped and warping is not False and unread_by_live(markers, info):
         # wait for the analysis to change the clip (markers or length): a fit
@@ -4302,7 +4310,10 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
         - position: index in the chain (default the end)
         - settings: {"Threshold": "-18 dB", "1 Filter Type A": "High Pass 48dB"} as Live
           displays them, or raw numbers; `notes` says where one landed
-          instead (the end of its range, -inf)
+          instead (the end of its range, -inf). Lists and stepped controls
+          take their display text ("4" for Glue's Ratio 4); a bare number
+          is raw, except 10 or more above the raw range of a % control
+          ("Width": 250 on Utility is 250 %, `as_display`)
         """
         args = [device] if position is None else [device, int(position)]
         ids, name = insert_devices(track_path(track), [args])
@@ -4568,6 +4579,11 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
             raise ValueError("Track names must be unique")
         check_samplers(tracks)
         for spec in tracks:  # before anything is built
+            voices = spec.get("voices")
+            if voices is not None and (isinstance(voices, bool) or not isinstance(voices, int)
+                                       or voices < 1):
+                raise ValueError(f"{spec['name']}: voices is a whole number of 1 or more "
+                                 f"(1 plays mono), not {voices!r}")
             for clip in spec.get("audio_clips") or []:
                 for option in ("bars", "bpm"):
                     if clip.get(option) is not None and clip.get("warping") is not True:
@@ -4637,6 +4653,11 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
             row: dict[str, Any] = {"track": spec["name"], "problems": []}
             chain: list[tuple[str, dict]] = []
             instrument = spec.get("instrument")
+            if spec.get("voices") is not None and not (
+                    isinstance(instrument, dict) and not instrument.get("drum_rack")):
+                row.setdefault("warnings", []).append(
+                    "voices is a Simpler's (an instrument with sample_path or sample): "
+                    "not set on this track")
             if isinstance(instrument, dict) and instrument.get("drum_rack"):
                 rack = f"id {inserted_device_ids(tp, [['Drum Rack', 0]])[0]}"
                 pads = {int(n): p for n, p in instrument["drum_rack"].items()}
@@ -6111,8 +6132,13 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
             return {}
         fitted = await asyncio.to_thread(fit_audio_clip, f"id {clip_id}", None, None, 0.0,
                                          None, bpm if bpm and 20.0 <= bpm <= 999.0 else None)
+        # MusicGen follows a prompt's tempo only roughly: a take Live reads at
+        # another tempo is said, not an error (it plays as Live warped it)
+        unfitted = [e for e in fitted.get("errors", []) if "it was not fitted" in str(e)]
+        fitted["notes"] = fitted.get("notes", []) + unfitted
+        fitted["errors"] = [e for e in fitted.get("errors", []) if e not in unfitted]
         return {k: fitted[k] for k in ("length_beats", "file_bpm", "warp_bpm", "warning",
-                                       "errors", "notes") if k in fitted}
+                                       "errors", "notes") if fitted.get(k)}
 
     async def place_generated(track: int | str, file: str, clip_index: int | None,
                               arrangement_time: float | None, drum_pad: int | str | None,

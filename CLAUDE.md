@@ -833,8 +833,9 @@ from the tools' results, not a dedicated probe):
   (the file at the set's tempo) with two warp markers, the start and its
   shadow; the next read, seconds later, had end_marker and loop_end at
   191.99 beats (Live's analysis: 152.99 BPM), still two markers.
-  `fit_audio_clip` takes one marker at exactly the set's tempo as not
-  analysed yet, waits for that change (`WARP_WAIT_S`, once per build) and
+  `fit_audio_clip` takes one marker with end_marker at the file's length
+  at exactly the set's tempo (within 1e-6; assumed exact in Live, not
+  measured) as not analysed yet, waits for that change (`WARP_WAIT_S`, once per build) and
   sets the end where the length end_marker gives is within 0.1 % of the
   one asked; the fake models it (`ANALYSIS_DELAY`).
 - `SimplerDevice.playback_mode` read back as a plain int (`"playback_mode":1`
