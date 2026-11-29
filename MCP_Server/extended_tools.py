@@ -952,7 +952,10 @@ PARAMETER_RENAMES = [
 # Renames of one device (by class_name). They replace the general ones for
 # every name they mention: Live 12.3's Limiter "Gain" was its input gain, which
 # 12.4 calls "Input Gain" next to an "Output" (measured in 12.4.16, 2026-11-23)
-DEVICE_PARAMETER_RENAMES = {"Limiter": [("Gain", "Input Gain")]}
+DEVICE_PARAMETER_RENAMES = {"Limiter": [("Gain", "Input Gain")],
+                            # Utility's width is "Stereo Width" in Live 12.3 and
+                            # 12.4.16; its panel labels the knob "Width"
+                            "StereoGain": [("Width", "Stereo Width")]}
 
 
 def parameter_aliases(name: str, class_name: str | None = None) -> list[str]:
@@ -1060,12 +1063,21 @@ def prepared_settings(device: str, settings: dict[str, Any]) -> tuple[list[dict]
     Gain their type ignores (`left_off`), and likely names
     for ones the device lacks (`did_you_mean`). The settings' own steps come
     first, in order (setting_report counts on that)."""
-    params = send("lom_get", {"path": f"{device} parameters", "properties": ["name", "value"],
+    params = send("lom_get", {"path": f"{device} parameters",
+                              "properties": ["name", "value", "min", "max"],
                               "ids": False})["items"]
     values = {p.get("name"): p.get("value") for p in params}
+    ranges = {p.get("name"): (p.get("min"), p.get("max")) for p in params}
     names = names_on(device, list(settings), set(values))
-    ops = setting_ops(device, settings, names)
+    as_display = {asked: names.get(asked, asked) for asked, value in settings.items()
+                  if outside_range(value, ranges.get(names.get(asked, asked)))}
+    ops = setting_ops(device, settings, names, set(as_display))
     extras: dict[str, Any] = {}
+    if as_display:
+        extras["as_display"] = {
+            asked: f"{settings[asked]:g} is outside {name}'s raw range "
+                   f"{ranges[name][0]:g} to {ranges[name][1]:g}: set as the display value "
+                   f"\"{settings[asked]:g}\"" for asked, name in as_display.items()}
     left_off: dict[str, str] = {}
     switches = band_switches(names.values(), values, left_off)
     if switches:
@@ -1102,15 +1114,32 @@ def renamed(names: dict[str, str]) -> dict[str, str]:
     return {asked: actual for asked, actual in names.items() if asked != actual}
 
 
+def outside_range(value: Any, bounds: tuple[Any, Any] | None) -> bool:
+    """Whether a raw number lies outside a parameter's min..max (Utility's
+    Stereo Width is 0 to 2 raw, shown 0 to 400 %: a width given as 250 is a
+    display value, which Live would refuse as a raw one)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not bounds:
+        return False
+    low, high = bounds
+    if not isinstance(low, (int, float)) or not isinstance(high, (int, float)):
+        return False
+    slack = 1e-6 * max(1.0, abs(high - low))
+    return not low - slack <= float(value) <= high + slack
+
+
 def setting_ops(device: str, settings: dict[str, Any],
-                names: dict[str, str] | None = None) -> list[dict]:
-    """Batch steps setting device parameters: text by display, numbers raw.
+                names: dict[str, str] | None = None,
+                as_display: set[str] | None = None) -> list[dict]:
+    """Batch steps setting device parameters: text by display, numbers raw
+    (those named in as_display, outside their raw range, by display too).
     names: setting name → the device's parameter name (resolve_parameter_names)."""
     ops = []
     for name, value in settings.items():
         parameter = f"{device} parameters {selector((names or {}).get(name, name))}"
         if isinstance(value, str):
             ops.append(op_display(parameter, value))
+        elif name in (as_display or ()):
+            ops.append(op_display(parameter, f"{float(value):g}"))
         else:
             ops.append(op_set(parameter, "value", float(value)))
     return ops
@@ -1445,6 +1474,32 @@ def sampler_ops(device: str, options: dict, chain: str | None = None) -> list[di
     if chain is not None and options.get("choke_group") is not None:
         ops.append(op_set(chain, "choke_group", int(options["choke_group"])))
     return ops
+
+
+def longest_hold(clips: list[dict], tempo: float, transpose: float = 0.0,
+                 glide: bool = False, warped: bool = False) -> dict | None:
+    """The note (with glide, the run of overlapping notes, which Simpler
+    plays on without restarting the sample) that plays furthest into a
+    Simpler's sample: {"seconds" it holds, "pitch" (the highest), "sample_seconds"
+    it reads from the file}. Unwarped, a note N semitones above C3 (with
+    Transpose) reads the file 2^(N/12) times as fast. clips: build_tracks'
+    clips (notes in beats)."""
+    worst = None
+    for clip in clips:
+        notes = sorted(((float(n["start_time"]), float(n["start_time"]) + float(n["duration"]),
+                         music.parse_note(n["pitch"])) for n in clip.get("notes") or []))
+        runs: list[list[float]] = []
+        for start, end, pitch in notes:
+            if glide and runs and start < runs[-1][1] - 1e-9:
+                runs[-1][1], runs[-1][2] = max(runs[-1][1], end), max(runs[-1][2], pitch)
+            else:
+                runs.append([start, end, pitch])
+        for start, end, pitch in runs:
+            seconds = (end - start) * 60.0 / tempo
+            speed = 1.0 if warped else 2.0 ** ((pitch + transpose - 60.0) / 12.0)
+            if worst is None or seconds * speed > worst["sample_seconds"]:
+                worst = {"seconds": seconds, "pitch": int(pitch), "sample_seconds": seconds * speed}
+    return worst
 
 
 def same_file(a: str, b: str) -> bool:
@@ -2192,90 +2247,205 @@ def clip_read(step: dict) -> bool:
         and isinstance(result.get("length"), (int, float))
 
 
-def check_fit(warping: bool | None, bars: float | None) -> None:
+def check_fit(warping: bool | None, bars: float | None, bpm: float | None = None) -> None:
     """fit_audio_clip's options, refused before a clip is made."""
     if bars is not None and warping is False:
         raise ValueError("bars warps the file to that length: it cannot go with warping=false "
                          "(unwarped, a file plays as long as it is)")
     if bars is not None and float(bars) <= 0:
         raise ValueError(f"bars must be more than 0 (got {bars})")
+    if bpm is not None and warping is False:
+        raise ValueError("bpm warps the file to its tempo: it cannot go with warping=false "
+                         "(unwarped, a file plays as long as it is)")
+    if bpm is not None and bars is not None:
+        raise ValueError("give bars or bpm, not both (bpm fits the file to the beats its tempo "
+                         "gives it)")
+    if bpm is not None and not 20.0 <= float(bpm) <= 999.0:
+        raise ValueError(f"bpm is the file's tempo, 20 to 999 (got {bpm})")
 
 
 AUDIO_FIELDS = ["length", "warping", "looping", "loop_start", "loop_end", "end_marker",
                 "sample_length", "sample_rate", "is_arrangement_clip", "start_time", "end_time"]
 
+# Live keeps a shadow marker 1/32 beat after a clip's last warp marker
+SHADOW_BEATS = 1 / 32.0
+# How long a fit waits for Live's warp analysis of a new file, and how often it
+# looks. Live 12.4.16 (2026-11-29) first warped a 75.3 s loop made at 153 BPM
+# at the set's tempo by its start marker alone (125.49 beats at 100 BPM); seconds
+# later its analysis had made it 191.99 beats, still by one marker
+WARP_WAIT_S = 20.0
+WARP_POLL_S = 0.5
+# How far a clip warped by its start marker alone may be from the length
+# wanted for its end to be set there (it cannot be stretched: no marker to move)
+ONE_MARKER_TOLERANCE = 0.001
+
+
+def split_markers(markers: list[dict]) -> tuple[list[dict], dict | None]:
+    """(the real warp markers, Live's shadow marker or None) of a clip's
+    warp_markers read with beat_time and sample_time: the shadow is 1/32 beat
+    after the last real one (a new clip of a file Live has not analysed may
+    have only its start marker and the shadow)."""
+    markers = [m for m in markers if isinstance(m.get("beat_time"), (int, float))
+               and isinstance(m.get("sample_time"), (int, float))]
+    if len(markers) >= 2 and abs(markers[-1]["beat_time"] - markers[-2]["beat_time"]
+                                 - SHADOW_BEATS) < 1e-4:
+        return markers[:-1], markers[-1]
+    return markers, None
+
+
+def marker_bpm(markers: list[dict]) -> float | None:
+    """The file's tempo by its warp markers: from the first real marker to the
+    last, or, with only one, to its shadow."""
+    real, shadow = split_markers(markers)
+    pair = real if len(real) >= 2 else real[:1] + ([shadow] if shadow else [])
+    if len(pair) >= 2 and pair[-1]["sample_time"] > pair[0]["sample_time"]:
+        return 60.0 * (pair[-1]["beat_time"] - pair[0]["beat_time"]) / (
+            pair[-1]["sample_time"] - pair[0]["sample_time"])
+    return None
+
+
+def marker_span(markers: list[dict], seconds: float | None) -> float | None:
+    """How many beats the file lasts by its warp markers: first to last real
+    marker, or, warped by its start marker alone, the rest of the file at the
+    tempo its shadow gives."""
+    real, _shadow = split_markers(markers)
+    if len(real) >= 2:
+        return real[-1]["beat_time"] - real[0]["beat_time"]
+    bpm = marker_bpm(markers)
+    if real and bpm and seconds:
+        return (seconds - real[0]["sample_time"]) * bpm / 60.0
+    return None
+
+
+def read_audio_clip(clip: str) -> tuple[dict | None, list[dict], str | None]:
+    """(the clip's AUDIO_FIELDS, its warp markers, why it could not be read)."""
+    read = batch([{"type": "lom_get", "params": {"path": clip, "properties": AUDIO_FIELDS}},
+                  {"type": "lom_get", "params": {"path": f"{clip} warp_markers",
+                                                 "properties": ["beat_time", "sample_time"]}}],
+                 stop_on_error=False)["results"]
+    if not clip_read(read[0]):
+        return None, [], str(read[0].get("message") or read[0].get("result"))
+    markers = read[1].get("result", {}).get("items", []) if read[1].get("status") != "error" else []
+    return read[0]["result"], markers, None
+
+
+def tempo_in_name(clip_name: str | None) -> float | None:
+    """A tempo a loop's file name gives ("sup mate 153", "Loop 155 BPM"): the
+    one number from 60 to 200 in it, for a hint only."""
+    numbers = [float(n) for n in re.findall(r"(?<![\d.])(\d{2,3})(?![\d.])", str(clip_name or ""))
+               if 60 <= int(n) <= 200]
+    return numbers[0] if len(numbers) == 1 else None
+
 
 def fit_audio_clip(clip: str, warping: bool | None = None, bars: float | None = None,
-                   start: float = 0.0, loop_start: float | None = None) -> dict:
+                   start: float = 0.0, loop_start: float | None = None,
+                   bpm: float | None = None) -> dict:
     """Settle a new audio clip: its start back at `start` (from_its_start),
     and what it lasts checked against the file at the set's tempo.
 
     Live 12.4.16 warps a new clip at the tempo its analysis guesses (a 40 s
     file made at 120 BPM came in as 96 BPM, 64 beats instead of 80), and an
     unwarped Session clip keeps that guess as its length. With `bars` (in the
-    set's meter) the file is warped straight to that many bars; with
+    set's meter) the file is warped straight to that many bars, with `bpm`
+    (the file's own tempo) to the beats that tempo gives it; with
     warping=False it is first warped to its length at the set's tempo, then
     unwarped, so copies of it last as long as it plays. Each: inner warp
     markers removed, the last moved (move_warp_marker), end_marker and
-    loop_end set (an Arrangement clip unlooped, so it ends there).
+    loop_end set (an Arrangement clip unlooped, so it ends there). A file
+    Live has not analysed yet comes in warped by its start marker alone (no
+    marker at its end to move): the fit waits for the analysis (WARP_WAIT_S),
+    and sets the end where the tempo Live then reads gives the length asked.
     Returns what Live holds: length_beats, warping, warp_markers,
     live_guess_bpm (Live's first reading), warp_bpm (warped clips: the
     file's tempo by its warp markers after the fit; the set's tempo when
-    it plays as recorded),
+    it plays as recorded), file_bpm (bpm, as given), waited_s,
     set_bpm, errors (failed steps), notes (what was left
-    undone, and why), and a warning when the length is not what
-    was asked (bars, warping=False) or, the file lasting whole bars at the
+    undone, and why, and that the file's tempo was not given), and a
+    warning when the length is not what
+    was asked (bars, bpm, warping=False) or, the file lasting whole bars at the
     set's tempo (rendered from a song), not that."""
-    check_fit(warping, bars)
+    check_fit(warping, bars, bpm)
     song = lom_get("live_set", ["tempo", "signature_numerator", "signature_denominator"])
     tempo = float(song["tempo"])
     bar = music.beats_per_bar(song["signature_numerator"], song["signature_denominator"])
-    read = batch([{"type": "lom_get", "params": {"path": clip, "properties": AUDIO_FIELDS}},
-                  {"type": "lom_get", "params": {"path": f"{clip} warp_markers",
-                                                 "properties": ["beat_time", "sample_time"]}}],
-                 stop_on_error=False)["results"]
-    if not clip_read(read[0]):
-        return {"errors": [f"Live did not answer for the clip: "
-                           f"{read[0].get('message') or read[0].get('result')}"]}
-    info = read[0]["result"]
-    markers = read[1].get("result", {}).get("items", []) if read[1].get("status") != "error" else []
+    info, markers, unread = read_audio_clip(clip)
+    if info is None:
+        return {"errors": [f"Live did not answer for the clip: {unread}"]}
     notes: list[str] = []
     errors: list[str] = []
-    left_unwarped = bars is not None and info.get("warping") is False
+    left_unwarped = (bars is not None or bpm is not None) and info.get("warping") is False
     if left_unwarped:
         # Live left it unwarped (Auto-Warp Long Samples off). Warped again, a
         # clip keeps no marker at the file's end (Live 12.4.16: only the start
         # and the shadow marker, end_marker moved), so there is nothing to fit
         # by, and the clip would be changed for nothing: it is left as it is
         notes.append("Live has it unwarped, and warping it again would drop its warp marker "
-                     "at the file's end, so it was not fitted to bars; it is left unwarped")
-    real = markers[:-1]  # the last is Live's shadow marker, 1/32 beat on
+                     f"at the file's end, so it was not fitted to {'bars' if bars else 'bpm'}; "
+                     "it is left unwarped")
     seconds = audio_seconds(info)
-    live_guess = None
-    if len(real) >= 2 and real[-1]["sample_time"] > real[0]["sample_time"]:
-        live_guess = 60.0 * (real[-1]["beat_time"] - real[0]["beat_time"]) / (
-            real[-1]["sample_time"] - real[0]["sample_time"])
+    live_guess = marker_bpm(markers)
     at_tempo = seconds * tempo / 60.0 if seconds else None
-    target = float(bars) * bar if bars is not None and warping is not False else at_tempo \
-        if warping is False else None
-    ops: list[dict] = []
+    if bars is not None and warping is not False:
+        target = float(bars) * bar
+    elif bpm is not None:
+        target = seconds * float(bpm) / 60.0 if seconds else None
+        if not seconds:
+            errors.append("Live did not give the file's length, so bpm could not fit it")
+    else:
+        target = at_tempo if warping is False else None
     warped, arranged = info.get("warping") is True, info.get("is_arrangement_clip") is True
-    if target and warped and len(real) >= 2 \
-            and abs(real[-1]["beat_time"] - real[0]["beat_time"] - target) > 1e-6:
-        ops += [op_call(clip, "remove_warp_marker", m["beat_time"]) for m in reversed(real[1:-1])]
-        ops.append(op_call(clip, "move_warp_marker", real[-1]["beat_time"],
-                           real[0]["beat_time"] + target - real[-1]["beat_time"]))
-    if target and warped and len(real) < 2:  # no marker at the file's end to fit by
-        errors.append("its warp markers could not be read, so it was not fitted")
-    elif target and warped:
+
+    def off(span: float | None, tolerance: float = 1e-6) -> bool:
+        return span is None or abs(span - target) > max(1e-6, tolerance * target)
+
+    waited = 0.0
+    real, _shadow = split_markers(markers)
+    if target and warped and len(real) == 1 and off(marker_span(markers, seconds),
+                                                     ONE_MARKER_TOLERANCE):
+        # warped by its start marker alone: Live's analysis may not have run
+        # yet. Wait for it to change the clip (markers or length)
+        def seen(marks: list[dict], what: dict) -> tuple:  # not by $id: Live may renumber
+            return tuple((m.get("beat_time"), m.get("sample_time")) for m in marks), \
+                what.get("length"), what.get("end_marker")
+
+        began, before = time.monotonic(), seen(markers, info)
+        while time.monotonic() - began < WARP_WAIT_S:
+            time.sleep(WARP_POLL_S)
+            again, again_markers, _unread = read_audio_clip(clip)
+            if again is None:
+                break
+            if seen(again_markers, again) != before:
+                info, markers = again, again_markers
+                break
+        waited = time.monotonic() - began
+        real, _shadow = split_markers(markers)
+    span = marker_span(markers, seconds)
+    ops: list[dict] = []
+    end = None
+    if target and warped and len(real) >= 2:
+        if off(span):
+            ops += [op_call(clip, "remove_warp_marker", m["beat_time"])
+                    for m in reversed(real[1:-1])]
+            ops.append(op_call(clip, "move_warp_marker", real[-1]["beat_time"],
+                               real[0]["beat_time"] + target - real[-1]["beat_time"]))
         end = real[0]["beat_time"] + target
+    elif target and warped and real and not off(span, ONE_MARKER_TOLERANCE):
+        end = real[0]["beat_time"] + target  # its tempo is right: only the end to set
+    elif target and warped:  # no marker at the file's end to fit by
+        now_bpm = marker_bpm(markers)
+        why = (f"Live warped it by its start marker alone, at {now_bpm:.2f} BPM ({span:g} beats, "
+               f"not {target:g}), and that has no marker at the file's end to move"
+               if span is not None and now_bpm else "its warp markers could not be read")
+        waits = f" (waited {waited:.0f} s for Live's warp analysis)" if waited else ""
+        errors.append(f"{why}, so it was not fitted{waits}")
+    elif target and not notes:
+        notes.append("Live had it unwarped already, so it was not fitted")
+    if end is not None:
         if arranged:
             ops.append(op_set(clip, "looping", False))
         markers_first = end > float(info["end_marker"])
         pair = [op_set(clip, "end_marker", end), op_set(clip, "loop_end", end)]
         ops += pair if markers_first else pair[::-1]
-    elif target and not notes:
-        notes.append("Live had it unwarped already, so it was not fitted")
     if warping is False:  # the start back first: the length it has now is what it keeps
         ops += from_its_start(clip, 0.0)
     if warping is not None and not left_unwarped:  # one left unwarped stays as it is
@@ -2283,45 +2453,55 @@ def fit_audio_clip(clip: str, warping: bool | None = None, bars: float | None = 
     ops += from_its_start(clip, start, loop_start)
     done = batch(ops, stop_on_error=False)
     errors += [s.get("message") for s in done["results"] if s.get("status") == "error"]
-    after = batch([{"type": "lom_get", "params": {"path": clip, "properties": AUDIO_FIELDS}},
-                   {"type": "lom_get", "params": {"path": f"{clip} warp_markers",
-                                                  "properties": ["beat_time", "sample_time"]}}],
-                  stop_on_error=False)["results"]
-    if not clip_read(after[0]):
-        return {"errors": errors + [f"Live did not answer for the clip afterwards: "
-                                    f"{after[0].get('message') or after[0].get('result')}"],
+    held, now_markers, unread = read_audio_clip(clip)
+    if held is None:
+        return {"errors": errors + [f"Live did not answer for the clip afterwards: {unread}"],
                 **({"notes": notes} if notes else {})}
-    held = after[0]["result"]
-    count = len(after[1].get("result", {}).get("items", [])) if after[1].get("status") != "error" \
-        else None
     length = float(held["end_time"] - held["start_time"]) if arranged \
         else float(held["length"])
     report: dict[str, Any] = {"length_beats": round(length, 4), "warping": held.get("warping"),
-                              "warp_markers": count, "set_bpm": tempo}
+                              "warp_markers": len(now_markers), "set_bpm": tempo}
     if seconds:
         report["file_seconds"] = round(seconds, 4)
     if live_guess:  # Live's first reading of the file's tempo, before any fit
         report["live_guess_bpm"] = round(live_guess, 2)
-    now_real = (after[1].get("result") or {}).get("items", [])[:-1] \
-        if after[1].get("status") != "error" else []
-    if held.get("warping") is True and len(now_real) >= 2 \
-            and now_real[-1]["sample_time"] > now_real[0]["sample_time"]:
+    if bpm is not None:
+        report["file_bpm"] = float(bpm)
+    if waited:
+        report["waited_s"] = round(waited, 1)
+    now_bpm = marker_bpm(now_markers)
+    if held.get("warping") is True and now_bpm:
         # the file's tempo by its warp markers now: the set's, the file plays as recorded
-        report["warp_bpm"] = round(60.0 * (now_real[-1]["beat_time"] - now_real[0]["beat_time"])
-                                   / (now_real[-1]["sample_time"] - now_real[0]["sample_time"]), 2)
-    expected = float(bars) * bar if bars is not None else at_tempo
+        report["warp_bpm"] = round(now_bpm, 2)
+    if held.get("warping") is True and bars is None and bpm is None:
+        try:
+            named = tempo_in_name(Path(str(lom_get(clip, ["file_path"]).get("file_path"))).stem)
+        except Exception:  # no file_path to read: no hint
+            named = None
+        alone = len(split_markers(now_markers)[0]) < 2 and now_bpm is not None \
+            and abs(now_bpm - tempo) < 1e-3
+        notes.append("the file's tempo was not given (bpm, or bars), so Live's reading stands"
+                     + (f" ({now_bpm:.2f} BPM)" if now_bpm else "")
+                     + (": its name says " f"{named:g}; pass bpm={named:g} if that is its tempo"
+                        if named and (not now_bpm or abs(named / now_bpm - 1) > 0.01) else "")
+                     + ("; Live warped it at the set's tempo by its start marker alone, so its "
+                        "warp analysis may still be running: read the clip again" if alone
+                        else ""))
+    expected = float(bars) * bar if bars is not None else target if bpm is not None \
+        else at_tempo
     # Without bars, Live's own reading stands (a 90 BPM loop warped to 120 is
     # right) unless the file lasts whole bars at the set's tempo, as a file
     # rendered from a song does: then a length that differs is Live's guess
     # gone wrong (a 20-bar file read at 104 BPM)
     whole = bool(at_tempo) and abs(at_tempo - round(at_tempo / bar) * bar) <= 0.125 \
         and round(at_tempo / bar) >= 1
-    checked = bars is not None or warping is False or whole
+    checked = bars is not None or bpm is not None or warping is False or whole
     if expected and checked and start == 0.0 \
             and abs(length - expected) > max(0.05, 0.005 * expected):
         what = f"{float(bars):g} bars ({expected:g} beats)" if bars is not None else \
-            f"{expected:g} beats, the file's {seconds:g} s at {tempo:g} BPM"
-        hint = "" if bars is not None or warping is False else \
+            f"{expected:g} beats, the file's {seconds:g} s at {float(bpm):g} BPM" \
+            if bpm is not None else f"{expected:g} beats, the file's {seconds:g} s at {tempo:g} BPM"
+        hint = "" if bars is not None or bpm is not None or warping is False else \
             (f" (Live warped it at {live_guess:.1f} BPM)" if live_guess else "") + \
             f", {round(at_tempo / bar):g} bars at the set's tempo; pass bars to fit it, " \
             "or warping=false to play it as recorded"
@@ -4214,6 +4394,54 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
             send("lom_call", {"path": tp, "method": "delete_device", "args": [index]})
         return f"id {inserted_device_ids(tp, [['Drum Rack', index or 0]])[0]}"
 
+    def loop_long_notes(device: str, spec: dict, row: dict) -> None:
+        """A Classic Simpler whose notes (with glide, runs of overlapping
+        notes) outlast its sample would go silent before they end (İÇERİYE: a
+        glide pad on a 5 s sample): its loop goes on ("S Loop On"), unless the
+        spec sets that itself; said in row["sample_loop"], or as a warning."""
+        read = batch([
+            {"type": "lom_get", "params": {"path": f"{device} sample", "properties": [
+                "length", "sample_rate", "start_marker", "end_marker", "warping"]}},
+            {"type": "lom_get", "params": {"path": f"{device} parameters",
+                                           "properties": ["name", "value"], "ids": False}},
+            {"type": "lom_get", "params": {"path": device, "properties": ["playback_mode"]}},
+            {"type": "lom_get", "params": {"path": "live_set", "properties": ["tempo"]}}],
+            stop_on_error=False)["results"]
+        if any(step.get("status") == "error" for step in read):
+            return  # no sample, or not a Simpler: nothing to judge by
+        sample, params, mode, song = (step["result"] for step in read)
+        values = {p.get("name"): p.get("value") for p in params["items"]}
+        rate = float(sample.get("sample_rate") or 0)
+        if not rate or mode.get("playback_mode") != 0 or "S Loop On" not in values:
+            return  # One-Shot plays the sample once whatever the note's length
+        end = sample.get("end_marker")
+        end = float(end) if isinstance(end, (int, float)) and end > 0 else float(sample["length"])
+        playable = (end - float(sample.get("start_marker") or 0)) / rate
+        glide = bool(values.get("Glide Mode"))  # Glide or Portamento
+        worst = longest_hold(spec["clips"], float(song["tempo"]),
+                             float(values.get("Transpose") or 0.0), glide,
+                             sample.get("warping") is True)
+        if worst is None or worst["sample_seconds"] <= playable + 1e-3:
+            return
+        what = (f"{'a glide run' if glide else 'a note'} of {worst['seconds']:.2f} s up to "
+                f"{music.note_name(worst['pitch'])} reads {worst['sample_seconds']:.2f} s of a "
+                f"{playable:.2f} s sample")
+        asked = names_on(device, list(spec.get("settings") or {}), set(values))
+        if "S Loop On" in asked.values():
+            if not values.get("S Loop On"):
+                row.setdefault("warnings", []).append(
+                    f"{what}: with S Loop Off it goes silent before the note ends")
+            return
+        done = batch([op_set(f"{device} parameters {selector('S Loop On')}", "value", 1.0)],
+                     stop_on_error=False)["results"][0]
+        if done.get("status") == "error":
+            row["problems"].append(f"{what}, and its loop could not be turned on: "
+                                   f"{done.get('message')}")
+            return
+        row["sample_loop"] = (f"S Loop On: {what}, so it would go silent before the note ends "
+                              "(a sample not made to loop may click where it loops: "
+                              "S Loop Fade smooths that)")
+
     @tool(destructive=True)
     @keeping_arms
     def build_tracks(tracks: list[dict], replace: bool = False, sample_wait_s: float = 40.0,
@@ -4236,9 +4464,13 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
         An audio track: {"name": "REF drums", "kind": "audio",
           "audio_clips": [{"file": "/abs/drums.wav", "start": 0, "warping": false}]}
           (the clip starts at the file's start: Live's warp analysis otherwise
-          moves it to the first transient; with "warping": true, "bars" fits it).
+          moves it to the first transient; with "warping": true, "bars" fits it,
+          or "bpm", the file's own tempo, warps it to the beats that gives).
         Simplers and pads also take playback_mode (classic | one_shot | slicing)
         and start_marker (sample frames); pads take choke_group (0 none, 1-16).
+        A Classic Simpler whose notes (with Glide, runs of overlapping notes)
+        outlast its sample gets S Loop On ("sample_loop" says so), unless
+        settings give S Loop On.
         sample_path loads the file itself (Live 12.4+, read back); on older Live,
         or when that fails, the browser loads "sample" if given, else the file's
         name ("loaded_by_name" says why), and the call fails if neither works.
@@ -4255,11 +4487,13 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
         check_samplers(tracks)
         for spec in tracks:  # before anything is built
             for clip in spec.get("audio_clips") or []:
-                if clip.get("bars") is not None and clip.get("warping") is not True:
-                    raise ValueError(f"{spec['name']}: an audio clip's bars needs "
-                                     "\"warping\": true (unwarped, a file plays as long as it is)")
+                for option in ("bars", "bpm"):
+                    if clip.get(option) is not None and clip.get("warping") is not True:
+                        raise ValueError(f"{spec['name']}: an audio clip's {option} needs "
+                                         "\"warping\": true (unwarped, a file plays as long "
+                                         "as it is)")
                 try:
-                    check_fit(clip.get("warping"), clip.get("bars"))
+                    check_fit(clip.get("warping"), clip.get("bars"), clip.get("bpm"))
                 except ValueError as e:
                     raise ValueError(f"{spec['name']}: {e}") from e
         if signature is not None:
@@ -4356,6 +4590,7 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
                 row["instrument"] = {str(n): labels[n] for n in pads}
             elif isinstance(instrument, dict):
                 device, why_not = None, None
+                sampler = None
                 file = sample_file(spec["name"], instrument)
                 if file:
                     why_not = path_loading_off()
@@ -4378,6 +4613,7 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
                     ops += sampler_ops(device, instrument)
                     if instrument.get("warping") is False:
                         no_warp(f"{device} sample")
+                    sampler = device
             elif instrument:
                 device_id = inserted_device_ids(tp, [[str(instrument), 0]])[0]
                 chain.append((f"id {device_id}", spec.get("settings") or {}))
@@ -4399,6 +4635,8 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
                         row.setdefault("did_you_mean", {}).update(extras["did_you_mean"])
                     if extras.get("left_off"):
                         row.setdefault("left_off", {}).update(extras["left_off"])
+                    if extras.get("as_display"):
+                        row.setdefault("as_display", {}).update(extras["as_display"])
             if spec.get("volume_db") is not None:
                 ops.append(op_display(f"{tp} mixer_device volume", f"{float(spec['volume_db']):.1f} dB"))
             if spec.get("pan") is not None:
@@ -4422,13 +4660,16 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
                 for a in range(0, len(notes), 500):
                     write_notes(cp, notes[a:a + 500], "replace" if a == 0 else "add")
                 row["notes"] += len(notes)
+            if isinstance(instrument, dict) and not instrument.get("drum_rack") and sampler \
+                    and spec.get("clips"):
+                loop_long_notes(sampler, spec, row)
             for clip in spec.get("audio_clips") or []:
                 made = send("lom_call", {"path": tp, "method": "create_audio_clip",
                                          "args": [str(clip["file"]), float(clip.get("start", 0.0))]})
                 cp = f"id {made['result']['$id']}"
                 # back to the file's start, its length checked (and fitted: warping, bars)
                 fitted = fit_audio_clip(cp, False if clip.get("warping", False) is False
-                                        else None, clip.get("bars"))
+                                        else None, clip.get("bars"), bpm=clip.get("bpm"))
                 row["problems"] += [f"audio clip {Path(str(clip['file'])).name}: {error}"
                                     for error in fitted.get("errors", [])]
                 if fitted.get("notes"):
@@ -4747,6 +4988,8 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
             {"track": row["track"], "devices": row.get("devices"), "notes": row.get("notes", 0),
              **({"audio_clips": len(row["audio_clips"])} if row.get("audio_clips") else {}),
              **({"problems": row["problems"]} if row.get("problems") else {}),
+             **({"sample_loop": row["sample_loop"]} if row.get("sample_loop") else {}),
+             **({"warnings": row["warnings"]} if row.get("warnings") else {}),
              **({"loaded_by_name": row["loaded_by_name"]} if row.get("loaded_by_name") else {})}
             for row in built["tracks"]])
         report["files"] = {"folder": str(folder), **{
@@ -5749,21 +5992,29 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
                                    "seconds": result["seconds"], "seed": job["seed"],
                                    "device": result["device"], "license": ml.MUSICGEN_LICENSE}
         if track is not None:
+            # the tempo the prompt asked for is the loop's, as far as MusicGen follows it
+            asked = re.search(r"(\d{2,3}(?:\.\d+)?)\s*bpm", text, re.IGNORECASE)
             payload["placed"] = await place_generated(track, result["files"][0], clip_index,
-                                                      arrangement_time, drum_pad)
+                                                      arrangement_time, drum_pad,
+                                                      float(asked.group(1)) if asked else None)
         return to_json(payload)
 
-    async def from_the_files_start(made: dict) -> dict:
+    async def from_the_files_start(made: dict, bpm: float | None = None) -> dict:
         """The new clip's start back at the file's, its length checked
-        (fit_audio_clip): its warning, if any."""
+        (fit_audio_clip) and, with bpm (the tempo the prompt asked for),
+        warped to the beats that tempo gives the file: what Live holds, and
+        its warning, errors and notes, if any."""
         clip_id = ((made or {}).get("result") or {}).get("$id")
         if not clip_id:
             return {}
-        fitted = await asyncio.to_thread(fit_audio_clip, f"id {clip_id}")
-        return {k: fitted[k] for k in ("warning",) if k in fitted}
+        fitted = await asyncio.to_thread(fit_audio_clip, f"id {clip_id}", None, None, 0.0,
+                                         None, bpm if bpm and 20.0 <= bpm <= 999.0 else None)
+        return {k: fitted[k] for k in ("length_beats", "file_bpm", "warp_bpm", "warning",
+                                       "errors", "notes") if k in fitted}
 
     async def place_generated(track: int | str, file: str, clip_index: int | None,
-                              arrangement_time: float | None, drum_pad: int | str | None) -> dict:
+                              arrangement_time: float | None, drum_pad: int | str | None,
+                              bpm: float | None = None) -> dict:
         track = await asyncio.to_thread(pin_track, track)  # a load can rename it
         tp = track_path(track)
         info = await asend("lom_get", {"path": tp, "properties": ["name", "has_audio_input"]})
@@ -5773,7 +6024,7 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
                     "path": tp, "method": "create_audio_clip",
                     "args": [file, float(arrangement_time)]}))
                 return {"track": info["name"], "arrangement_time": arrangement_time,
-                        **await from_the_files_start(made)}
+                        **await from_the_files_start(made, bpm)}
             slots = (await asend("lom_get", {"path": f"{tp} clip_slots",
                                              "properties": ["has_clip"]}))["items"]
             row = clip_index if clip_index is not None else next(
@@ -5785,7 +6036,8 @@ def register(mcp, get_connection: Callable[[], Any]) -> None:
                 raise ValueError(f"Slot {row} already holds a clip")
             made = await asend("lom_call", {"path": f"{tp} clip_slots {int(row)}",
                                             "method": "create_audio_clip", "args": [file]})
-            return {"track": info["name"], "clip_index": row, **await from_the_files_start(made)}
+            return {"track": info["name"], "clip_index": row,
+                    **await from_the_files_start(made, bpm)}
         # A MIDI track: through Live's browser, which lists the file after a moment
         name = Path(file).stem
         for _attempt in range(30):

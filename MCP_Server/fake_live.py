@@ -112,6 +112,10 @@ class FakeParam(FakeObj):
         return "%.2f" % value
 
     def __setattr__(self, name, value):
+        if name == "value" and "max" in vars(self) and not (
+                self.min - 1e-6 <= float(value) <= self.max + 1e-6):
+            # Live refuses a raw value outside the parameter's range
+            raise RuntimeError("Invalid value. Check min and max of the parameter")
         FakeObj.__setattr__(self, name, value)
         song = _RECORDING[0]
         if name == "value" and song is not None:
@@ -177,8 +181,12 @@ class FakeClip(FakeObj):
     # A clip deleted or replaced (a copy laid over it) is gone: Live 12.4.16
     # answers reads of it with an error, and refuses to change or copy it
     def __getattribute__(self, name):
-        if not name.startswith("_") and object.__getattribute__(self, "__dict__").get("_gone"):
-            raise RuntimeError("Object of type Clip no longer exists")
+        if not name.startswith("_"):
+            state = object.__getattribute__(self, "__dict__")
+            if state.get("_gone"):
+                raise RuntimeError("Object of type Clip no longer exists")
+            if state.get("_analysis_at") is not None and time.monotonic() >= state["_analysis_at"]:
+                _analysed(self)
         return object.__getattribute__(self, name)
 
     # Live 12.4.16 (2026-11-23): a clip's length is loop_end - loop_start,
@@ -195,10 +203,12 @@ class FakeClip(FakeObj):
         return 60.0 / self._marker_bpm()
 
     def _marker_bpm(self):
-        real = vars(self).get("warp_markers", [])[:-1]
-        if len(real) >= 2 and real[-1].sample_time > real[0].sample_time:
-            return 60.0 * (real[-1].beat_time - real[0].beat_time) / (
-                real[-1].sample_time - real[0].sample_time)
+        markers = vars(self).get("warp_markers", [])
+        real = markers[:-1]
+        pair = real if len(real) >= 2 else markers[:2]  # one marker: to its shadow
+        if len(pair) >= 2 and pair[-1].sample_time > pair[0].sample_time:
+            return 60.0 * (pair[-1].beat_time - pair[0].beat_time) / (
+                pair[-1].sample_time - pair[0].sample_time)
         return _tempo()
 
     @property
@@ -416,22 +426,57 @@ def _file_seconds(path):
         return 4.0, 44100.0
 
 
+# Files Live has not analysed yet, by path: seconds until its warp analysis
+# is done. Live 12.4.16 (2026-11-29) made a clip of a 75.3 s loop at 153 BPM
+# warped at the set's tempo by its start marker and the shadow alone (125.49
+# beats at 100 BPM); seconds later the analysis had made it 191.99 beats (its
+# end_marker and loop_end), still by those two markers.
+ANALYSIS_DELAY = {}
+
+
+def _one_marker(seconds, bpm):
+    """A clip's warp markers when Live warped it by its start alone."""
+    return [FakeObj(beat_time=0.0, sample_time=0.0),
+            FakeObj(beat_time=1 / 32.0, sample_time=60.0 / bpm / 32.0)]
+
+
+def _analysed(clip):
+    """ANALYSIS_DELAY's analysis done: the file at the tempo it reads
+    (FILE_TEMPOS), by the start marker and its shadow, unless the clip was
+    unwarped meanwhile."""
+    state = vars(clip)
+    state["_analysis_at"] = None
+    if not state.get("warping"):
+        return
+    seconds, _rate = _file_seconds(state["file_path"])
+    bpm = FILE_TEMPOS.get(str(state["file_path"]), _tempo())
+    state["warp_markers"][:] = _one_marker(seconds, bpm)
+    state["loop_end"] = state["end_marker"] = seconds * bpm / 60.0
+
+
 def _new_audio_clip(path):
     """A new audio clip as Live 12.4.16 makes it: warped and looped at the
     tempo its analysis reads (FILE_TEMPOS), warp markers at the file's start
-    and end plus the shadow marker 1/32 beat later, sample_length in frames."""
+    and end plus the shadow marker 1/32 beat later, sample_length in frames.
+    A file in ANALYSIS_DELAY comes in at the set's tempo by its start marker
+    alone, until its analysis is done."""
     seconds, rate = _file_seconds(path)
-    bpm = FILE_TEMPOS.get(str(path), _tempo())
+    pending = ANALYSIS_DELAY.get(str(path))
+    bpm = _tempo() if pending is not None else FILE_TEMPOS.get(str(path), _tempo())
     beats = seconds * bpm / 60.0
     clip = FakeClip(name=str(path).replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0],
                     length=beats, midi=False)
     markers = [FakeObj(beat_time=0.0, sample_time=0.0),
                FakeObj(beat_time=beats, sample_time=seconds),
                FakeObj(beat_time=beats + 1 / 32.0, sample_time=seconds + 60.0 / bpm / 32.0)]
+    if pending is not None:
+        markers = _one_marker(seconds, bpm)
     for key, value in (("file_path", path), ("warping", True), ("sample_rate", rate),
                        ("sample_length", int(round(seconds * rate))), ("warp_markers", markers)):
         object.__setattr__(clip, key, value)
     _at_first_transient(clip)
+    if pending is not None:
+        object.__setattr__(clip, "_analysis_at", time.monotonic() + pending)
     return clip
 
 
@@ -450,10 +495,10 @@ def _at_first_transient(clip):
 
 
 class FakeSample(FakeObj):
-    def __init__(self, file_path, seconds=0.5):
-        super(FakeSample, self).__init__(file_path=file_path, sample_rate=44100.0,
-                                         length=int(seconds * 44100), start_marker=0,
-                                         end_marker=int(seconds * 44100) - 1)
+    def __init__(self, file_path, seconds=0.5, rate=44100.0):
+        super(FakeSample, self).__init__(file_path=file_path, sample_rate=rate,
+                                         length=int(seconds * rate), start_marker=0,
+                                         end_marker=int(seconds * rate) - 1, warping=False)
 
 
 class FakeDevice(FakeObj):
@@ -675,7 +720,10 @@ class FakeSimpler(FakeDevice):
             _choice("Glide Mode", ["Off", "Glide", "Portamento"]),
             FakeParam("Glide Time", 50.0, 0.0, 5000.0, display=_release_display),
             FakeParam("Fade In", fade_in, 0.0, 2000.0, display=_release_display),
-            FakeParam("Fade Out", 0.1, 0.0, 2000.0, display=_release_display)],
+            FakeParam("Fade Out", 0.1, 0.0, 2000.0, display=_release_display),
+            # Live 12.4.16 has them after "S Length": raw 0..1, the loop's length a
+            # fraction of the sample (here last, so the indices tests use stay)
+            _switch("S Loop On"), FakeParam("S Loop Length", 1.0), FakeParam("S Loop Fade", 0.0)],
             sample=sample, playback_mode=0, reversed=False, voices=voices)
 
     def reverse(self):
@@ -696,7 +744,8 @@ class FakeSimpler(FakeDevice):
         """Live 12.4: the audio file at an absolute path replaces the sample."""
         if not os.path.isabs(file_path) or not os.path.isfile(file_path):
             raise RuntimeError("Could not load %s" % file_path)
-        self.sample = FakeSample(file_path)
+        seconds, rate = _file_seconds(file_path)
+        self.sample = FakeSample(file_path, seconds, rate)
 
 
 def _named_after(track, instrument):
@@ -852,7 +901,10 @@ INSERTABLE = {
         FakeParam("Bass Mono", 0, 0, 1, items=["Off", "On"]),
         FakeParam("Gain", 0.0, -1.0, 1.0),
         FakeParam("Bass Freq", 0.3, display=_log_display(50.0, 500.0, "Hz")),
-        _percent("Stereo Width", 100.0, 400.0), _switch("Mono")]),
+        # Live 12.4.16: raw 0 to 2, shown as its square, 0 to 400 % (raw 0.63
+        # showed 40 %, 1.58 250 %, 1.672 280 %, 1.79 320 %)
+        FakeParam("Stereo Width", 1.0, 0.0, 2.0, display=lambda v: "%.0f %%" % (100.0 * v * v)),
+        _switch("Mono")]),
     "EQ Eight": _eq_eight,
     "Saturator": lambda: FakeDevice("Saturator", "Saturator", [
         _db("Drive", 0.0, -36.0, 36.0),

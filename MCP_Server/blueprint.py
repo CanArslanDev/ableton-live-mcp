@@ -356,12 +356,15 @@ def build_spec(blueprint: dict, placed: dict[str, Path], base: Path | None) -> l
     """The blueprint's tracks as build_tracks takes them: a sampler's file
     becomes sample_path (its copy) and sample (the copy's name, for Live
     before 12.4, which loads through the browser), audio clips' files
-    absolute; voices stays out (build_from_blueprint sets it after)."""
+    absolute (a warped one at the blueprint's tempo: a stem of the song); voices
+    stays out (build_from_blueprint sets it after)."""
     spec = copy.deepcopy(blueprint["tracks"])
     for track in spec:
         track.pop("voices", None)
         for clip in track.get("audio_clips") or []:
             clip["file"] = str(resolve(clip["file"], base))
+            if clip.get("warping") is True:
+                clip["bpm"] = float(blueprint["tempo"])
         instrument = track.get("instrument")
         if not isinstance(instrument, dict):
             continue

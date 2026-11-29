@@ -1501,14 +1501,14 @@ def test_a_band_switch_that_fails_is_not_reported_switched_on(live_server):
 
 
 def test_a_parameter_name_the_device_lacks_gets_likely_ones(live_server):
-    """Geriye Kalan: Utility's "Width" is "Stereo Width"; the setting failed
-    with a list of 40 names to read through."""
+    """Geriye Kalan: a name the device lacks failed with a list of 40 names
+    to read through; now with the likely ones."""
     script, call = live_server
-    result = call("add_device", track="Bass", device="Utility", settings={"Width": "50 %"})
-    assert result["ok"] is False and result["did_you_mean"] == {"Width": ["Stereo Width"]}
-    with pytest.raises(Exception, match="did you mean 'Stereo Width'"):
+    result = call("add_device", track="Bass", device="Utility", settings={"Bass Frequency": "90 Hz"})
+    assert result["ok"] is False and result["did_you_mean"] == {"Bass Frequency": ["Bass Freq"]}
+    with pytest.raises(Exception, match="did you mean 'Bass Freq'"):
         call("set_device_parameter_by_name", track="Bass", device="Utility",
-             parameter="Width", display_value="50 %")
+             parameter="Bass Frequency", display_value="90 Hz")
     # a name in another case is the device's own, as Live's script takes it
     result = call("add_device", track="Bass", device="Utility", settings={"stereo width": "50 %"})
     assert result["ok"] and "did_you_mean" not in result
@@ -1518,6 +1518,44 @@ def test_a_parameter_name_the_device_lacks_gets_likely_ones(live_server):
     result = call("add_device", track="Bass", device="EQ Eight", settings={"8 frequency a": 0.7})
     assert result["ok"] and result["switched_on"] == ["8 Filter On A"]
     assert "did_you_mean" not in result
+
+
+def test_utility_width_is_its_stereo_width_by_either_name(live_server):
+    """İÇERİYE and Geriye Kalan: Utility's knob is labelled "Width", its
+    parameter "Stereo Width" (Live 12.4.16): {"Width": 300} on add_device and
+    build_tracks' effects failed ("No item named 'Width'"), and 300 as a raw
+    number is outside its 0..2 (shown as its square, 0..400 %)."""
+    script, call = live_server
+    song = script._song
+
+    def width(track):
+        utility = [d for d in track.devices if d.name == "Utility"][-1]
+        param = next(p for p in utility.parameters if p.name == "Stereo Width")
+        return param.str_for_value(param.value)
+
+    result = call("add_device", track="Bass", device="Utility", settings={"Width": "250 %"})
+    assert result["ok"] and result["renamed"] == {"Width": "Stereo Width"}, result
+    assert width(song.tracks[1]) == "250 %"
+    # a bare number outside the raw range is the display value it reads as
+    result = call("build_tracks", tracks=[{"name": "Piano", "instrument": "Operator",
+                                           "effects": [{"device": "Utility",
+                                                        "settings": {"Width": 300}}]}])
+    row = result["tracks"][0]
+    assert result["ok"] and not row["problems"], result
+    assert "outside Stereo Width's raw range 0 to 2" in row["as_display"]["Width"]
+    piano = next(t for t in song.tracks if t.name == "Piano")
+    assert width(piano) == "300 %"
+    # a number inside the raw range stays raw
+    result = call("add_device", track="Bass", device="Utility", settings={"Stereo Width": 1.0})
+    assert result["ok"] and "as_display" not in result
+    assert width(song.tracks[1]) == "100 %"
+    # set_device_parameter_by_name takes the label, display or raw
+    sent = call("set_device_parameter_by_name", track="Piano", device="Utility",
+                parameter="Width", display_value="250")
+    assert (sent["new"], sent["parameter"]) == ("250 %", "Stereo Width")
+    sent = call("set_device_parameter_by_name", track="Piano", device="Utility",
+                parameter="Stereo Width", value=0.5)
+    assert sent["value"] == 0.5 and width(piano) == "25 %"
 
 
 def test_apply_device_chain_reports_failed_settings_at_the_top(live_server, monkeypatch):
@@ -1985,6 +2023,57 @@ def test_build_tracks_loads_samples_by_path_with_simpler_options(live_server, tm
     assert rows["Beat"]["instrument"] == {"36": kick, "42": closed, "46": opened,
                                           "38": "Drums/Drum Hits/Snare/Snare Tight.wav"}
     assert len(rack.chains) == 4
+
+
+def test_build_tracks_loops_a_simpler_whose_notes_outlast_its_sample(live_server, tmp_path):
+    """İÇERİYE: a glide pad on one voice ran past its 5 s sample and went
+    silent on long notes. A Classic Simpler whose notes, or glide runs of
+    overlapping notes, read past its sample's end gets S Loop On."""
+    import numpy as np
+    import soundfile as sf
+    script, call = live_server
+    song = script._song
+    song.tempo = 120.0  # a beat is 0.5 s
+    pad = tmp_path / "pad.wav"
+    sf.write(pad, np.zeros(44100), 44100)  # 1 s
+    run = [{"pitch": "C3", "start_time": t, "duration": 0.75} for t in (0, 0.5, 1, 1.5, 2)]
+    short = [{"pitch": "C3", "start_time": t, "duration": 1} for t in (0, 2)]
+    spec = [
+        # five overlapping notes of 0.375 s, one glide run of 1.375 s
+        {"name": "Glide", "instrument": {"sample_path": str(pad)},
+         "settings": {"Glide Mode": "Glide"}, "clips": [{"start": 0, "length": 4, "notes": run}]},
+        # the same notes restart the sample without glide
+        {"name": "Poly", "instrument": {"sample_path": str(pad)},
+         "clips": [{"start": 0, "length": 4, "notes": run}]},
+        # 0.5 s an octave up reads 1 s of the file: it lasts
+        {"name": "Short", "instrument": {"sample_path": str(pad)},
+         "clips": [{"start": 0, "length": 4, "notes": [dict(n, pitch="C4") for n in short]}]},
+        # 0.5 s two octaves up reads 2 s; Transpose -24 brings it back to 0.5
+        {"name": "High", "instrument": {"sample_path": str(pad)},
+         "clips": [{"start": 0, "length": 4, "notes": [dict(n, pitch="C5") for n in short]}]},
+        {"name": "Down", "instrument": {"sample_path": str(pad)}, "settings": {"Transpose": -24},
+         "clips": [{"start": 0, "length": 4, "notes": [dict(n, pitch="C5") for n in short]}]},
+        {"name": "Kept off", "instrument": {"sample_path": str(pad)},
+         "settings": {"S Loop On": 0}, "clips": [{"start": 0, "length": 4, "notes": [
+             {"pitch": "C3", "start_time": 0, "duration": 4}]}]},
+        {"name": "One shot", "instrument": {"sample_path": str(pad), "playback_mode": "one_shot"},
+         "clips": [{"start": 0, "length": 4, "notes": [
+             {"pitch": "C3", "start_time": 0, "duration": 4}]}]}]
+    result = call("build_tracks", tracks=spec, sample_wait_s=0)
+    rows = {r["track"]: r for r in result["tracks"]}
+    assert result["ok"], result
+
+    def looped(name):
+        simpler = next(t for t in song.tracks if t.name == name).devices[0]
+        return {p.name: p.value for p in simpler.parameters}["S Loop On"] == 1
+
+    assert looped("Glide") and looped("High")
+    assert "a glide run of 1.38 s up to C3 reads 1.38 s of a 1.00 s sample" \
+        in rows["Glide"]["sample_loop"]
+    assert "a note of 0.50 s up to C5 reads 2.00 s" in rows["High"]["sample_loop"]
+    for name in ("Poly", "Short", "Down", "Kept off", "One shot"):
+        assert not looped(name) and "sample_loop" not in rows[name], rows[name]
+    assert "S Loop Off it goes silent" in rows["Kept off"]["warnings"][0]
 
 
 def test_build_tracks_loads_by_name_where_paths_cannot(live_server, tmp_path, monkeypatch):
@@ -3078,7 +3167,9 @@ def test_generated_audio_lands_on_a_track_a_pad_or_a_simpler(live_server, fake_m
     # The set's tempo and key went into the prompt; the file into the User Library
     assert job["prompt"] == "dusty lo-fi drum loop, 120 bpm, in C major"
     assert "Samples/AbletonMCP Generated" in Path(job["out_dir"]).as_posix()
-    assert result["placed"] == {"track": "Vox", "clip_index": 0}
+    # warped to the tempo the prompt asked for, not to Live's guess
+    assert result["placed"] == {"track": "Vox", "clip_index": 0, "length_beats": 8.0,
+                                "file_bpm": 120.0, "warp_bpm": 120.0}
     assert song.tracks[2].clip_slots[0].clip.file_path == result["files"][0]
     assert song.tracks[2].clip_slots[0].clip.start_marker == 0.0  # the file's start, not its transient
     assert "non-commercial" in result["license"]

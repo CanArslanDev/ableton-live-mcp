@@ -159,6 +159,11 @@ def test_the_spec_points_samplers_at_their_copies(tmp_path):
     assert spec[1]["instrument"]["drum_rack"]["38"] == {"sample": "Snare Tight.wav",
                                                         "settings": {"Volume": -6.0}}
     assert spec[2]["audio_clips"][0]["file"] == str(FIXTURES / "samples" / "ref-drums.wav")
+    assert "bpm" not in spec[2]["audio_clips"][0]  # unwarped: it plays as recorded
+    # a warped stem is fitted to the blueprint's tempo, not to Live's guess
+    data["tracks"][2]["audio_clips"][0]["warping"] = True
+    warped = bp.build_spec(data, placed, FIXTURES)[2]["audio_clips"][0]
+    assert warped["bpm"] == float(data["tempo"])
 
 
 @pytest.mark.parametrize("text,bars", [("9-16", (9, 16)), ("3", (3, 3)), ([2, 4], (2, 4)),
@@ -721,6 +726,82 @@ def test_create_audio_clip_checks_and_fits_what_live_warped(empty_live, tmp_path
     text = _legacy("create_audio_clip", track_index=index, clip_index=3, path=str(loop90))
     info = json.loads(text.split(": ", 1)[1])
     assert info["live_guess_bpm"] == 90.0 and info["length_beats"] == 4.0 and "warning" not in info
+
+
+def _loop(folder, name, bpm, beats, rate=15300):
+    """A silent loop of `beats` at `bpm`, a whole number of frames at 153 BPM."""
+    path = folder / name
+    sf.write(path, np.zeros(int(round(rate * beats * 60.0 / bpm))), rate)
+    return path
+
+
+def test_create_audio_clip_waits_for_lives_warp_analysis_to_fit_a_loop(empty_live, tmp_path,
+                                                                        monkeypatch):
+    """İÇERİYE (Live 12.4.16): a 153 BPM loop came in at 100 BPM as 125.49
+    beats, warped by its start marker alone (no marker at its end), and
+    bars=48 failed ("its warp markers could not be read"); seconds later
+    Live's analysis had it at 191.99 beats. The fit now waits for that, and
+    bpm (the file's own tempo) fits it as bars does."""
+    from MCP_Server import fake_live
+
+    call = empty_live
+    song = call.simulator.song
+    song.tempo = 100.0
+    song.create_audio_track(-1)
+    index = len(song.tracks) - 1
+    loop = _loop(tmp_path, "sup mate 153.wav", 153.0, 16.0)
+    monkeypatch.setitem(fake_live.ANALYSIS_DELAY, str(loop), 0.3)
+    monkeypatch.setitem(fake_live.FILE_TEMPOS, str(loop), 152.99)  # Live's reading, 191.99/192
+    monkeypatch.setattr(extended_tools, "WARP_POLL_S", 0.05)
+
+    def made(slot, track=index, **options):
+        text = _legacy("create_audio_clip", track_index=track, clip_index=slot, path=str(loop),
+                       **options)
+        assert text.startswith("Created audio clip"), text
+        return json.loads(text.split(": ", 1)[1]), song.tracks[track].clip_slots[slot].clip
+
+    for slot, options in enumerate(({"bars": 4}, {"bpm": 153})):
+        fitted, clip = made(slot, **options)
+        assert "errors" not in fitted, json.dumps(fitted)
+        assert fitted["length_beats"] == 16.0 and clip.end_marker == 16.0, fitted
+        assert fitted["live_guess_bpm"] == 100.0 and fitted["warp_bpm"] == 152.99
+        assert 0.2 < fitted["waited_s"] < 2.0
+    # bars says the speed changed from the file's at 100 BPM; bpm asked for that
+    assert fitted["file_bpm"] == 153.0 and "warning" not in fitted
+    # unwarped, the file plays as recorded: at the set's tempo already, no wait
+    as_recorded, clip = made(2, warping=False)
+    assert "errors" not in as_recorded and "waited_s" not in as_recorded, as_recorded
+    assert as_recorded["length_beats"] == pytest.approx(16.0 * 100 / 153, abs=1e-3)
+    # its tempo not given: said, with the one its name gives
+    unknown, _clip = made(3)
+    assert any("pass bpm=153" in n and "analysis may still be running" in n
+               for n in unknown["notes"]), unknown
+    # an analysis that never comes: waited for, then said why it was not fitted
+    monkeypatch.setitem(fake_live.ANALYSIS_DELAY, str(loop), 60.0)
+    monkeypatch.setattr(extended_tools, "WARP_WAIT_S", 0.3)
+    song.create_audio_track(-1)
+    stuck, clip = made(0, track=index + 1, bpm=153)
+    assert "start marker alone, at 100.00 BPM" in stuck["errors"][0], stuck
+    assert "waited 0 s" in stuck["errors"][0] and clip.warping is True
+    with pytest.raises(ToolError, match="bars or bpm"):
+        _legacy("create_audio_clip", track_index=index + 1, clip_index=1, path=str(loop),
+                bars=4, bpm=153)
+
+
+def test_build_tracks_fits_a_warped_loop_to_its_bpm(empty_live, tmp_path, monkeypatch):
+    from MCP_Server import fake_live
+
+    call = empty_live
+    call.simulator.song.tempo = 100.0
+    loop = _loop(tmp_path, "loop.wav", 153.0, 16.0)
+    monkeypatch.setitem(fake_live.FILE_TEMPOS, str(loop), 76.5)  # Live reads it at half
+    result = call("build_tracks", tracks=[{"name": "Loop", "kind": "audio", "audio_clips": [
+        {"file": str(loop), "start": 0.0, "warping": True, "bpm": 153}]}])
+    clip = result["tracks"][0]["audio_clips"][0]
+    assert result["ok"] and clip["end_time"] - clip["start_time"] == 16.0, result
+    with pytest.raises(ToolError, match="bpm needs"):
+        call("build_tracks", tracks=[{"name": "Loop 2", "kind": "audio", "audio_clips": [
+            {"file": str(loop), "bpm": 153}]}])
 
 
 def test_create_audio_clip_refuses_bars_unwarped_before_making_it(empty_live, tmp_path):

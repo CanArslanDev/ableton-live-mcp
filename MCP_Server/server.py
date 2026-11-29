@@ -437,19 +437,22 @@ def create_clip(ctx: Context, track_index: int, clip_index: int, length: float =
 
 @legacy_tool("core")
 def create_audio_clip(ctx: Context, track_index: int, clip_index: int, path: str,
-                      warping: bool | None = None, bars: float | None = None) -> str:
+                      warping: bool | None = None, bars: float | None = None,
+                      bpm: float | None = None) -> str:
     """
     Create a new audio clip in an audio track's clip slot by importing a file
     (Live 12.0.5+). path: absolute path to an audio file; the slot must be empty.
 
     Live may warp it at a wrong tempo: the result gives its length in beats
     and Live's tempo reading, with a warning when they look wrong.
-    warping=false plays the file as recorded; bars warps it to that length.
+    warping=false plays the file as recorded; bars warps it to that length,
+    bpm (the file's own tempo, e.g. a loop's "153" in its name) to the beats
+    that tempo gives it, in sync at the set's tempo.
     """
     try:
         from .extended_tools import check_fit, fit_audio_clip
 
-        check_fit(warping, bars)  # before the clip is made
+        check_fit(warping, bars, bpm)  # before the clip is made
         ableton = get_ableton_connection()
         result = ableton.send_command("create_audio_clip", {
             "track_index": track_index,
@@ -463,7 +466,7 @@ def create_audio_clip(ctx: Context, track_index: int, clip_index: int, path: str
         try:
             report = fit_audio_clip(
                 f"live_set tracks {int(track_index)} clip_slots {int(clip_index)} clip",
-                warping, bars)
+                warping, bars, bpm=bpm)
         except Exception as e:  # the clip is there: say so, and what failed
             logger.error(f"Checking the new audio clip failed: {str(e)}")
             return f"{made}, but setting it up failed (its start, warping or length): {str(e)}"

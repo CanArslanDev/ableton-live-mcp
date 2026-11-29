@@ -819,7 +819,38 @@ New) for the fixes after the Geriye Kalan remake:
   "MCP Rec master" in the set. `shielded()` around the cleanup removed it
   and gave back transport, record mode, metronome and arms.
 
+Seen in Live 12.4.16 during an İÇERİYE remake (2026-11-26 to 29, read
+from the tools' results, not a dedicated probe):
+
+- **Utility's parameters** are Device On, Left Inv, Right Inv, Channel
+  Mode, Stereo Width, Mono, Bass Mono, Bass Freq, Balance, Output, Mute, DC
+  Filter (no "Width", no Mid/Side switch). Stereo Width is raw 0 to 2 and
+  shows its square in percent: 0.63 → 40 %, 1.16 → 135 %, 1.58 → 250 %,
+  1.672 → 280 %, 1.79 → 320 %. "Width" maps to it
+  (`DEVICE_PARAMETER_RENAMES`).
+- **A new clip of a loop Live had not analysed** (75.29 s, made at 153 BPM,
+  in a 100 BPM set, by `create_audio_clip`) read back warped, 125.49 beats
+  (the file at the set's tempo) with two warp markers, the start and its
+  shadow; the next read, seconds later, had end_marker and loop_end at
+  191.99 beats (Live's analysis: 152.99 BPM), still two markers.
+  `fit_audio_clip` waits for that change (`WARP_WAIT_S`) and sets the end
+  where the one-marker tempo is within 0.1 % of the length asked; the fake
+  models it (`ANALYSIS_DELAY`).
+- Simpler has "S Loop On", "S Loop Length" and "S Loop Fade" (raw 0..1)
+  after "S Length"; "S Loop On": 1 in `build_tracks` settings read back 1.
+
 Not verified in Live (check each in a scratch set before claiming it):
+
+- That waiting for the warp analysis and setting end_marker/loop_end on a
+  one-marker clip plays the loop in sync (only the reads above were seen),
+  and how long the analysis takes for longer files; `bpm` and the name
+  hint were checked against `fake_live` only.
+- That Live refuses a raw parameter value outside min..max (the fake does);
+  the fallback to the display value was checked against `fake_live`.
+- `build_tracks` turning S Loop On for notes that outlast a Classic
+  Simpler's sample, and the pitch and glide arithmetic it judges by (Glide
+  joining overlapping notes was measured, above; how a sample not made to
+  loop sounds looped was not). One-Shot is left alone.
 
 - The start put back on stems by `separate_stems(to_tracks=True)` (the
   source's start marker, unwarped sources only) with real stems; the reset

@@ -1,5 +1,51 @@
 # Changelog
 
+## Unreleased
+
+Server only; the Remote Script is unchanged. From an İÇERİYE remake in
+Live 12.4.16.
+
+### Fixed
+
+- **Utility's width can be set as "Width"**, the label on its knob: the
+  parameter is "Stereo Width" (Live 12.3 and 12.4.16), and `add_device` and
+  `build_tracks`' `effects` failed with "No item named 'Width'";
+  `set_device_parameter_by_name` takes it too (`renamed` / `parameter`
+  say so). A raw number outside a parameter's range is set as the display
+  value it reads as (Stereo Width is 0 to 2 raw, shown 0 to 400 %, so
+  `{"Width": 300}` is 300 %), and `as_display` says so; it was refused.
+- **A new audio clip of a file Live has not analysed yet is fitted after
+  the analysis.** Live warps such a clip at the set's tempo by its start
+  marker alone (a 75 s loop made at 153 BPM came in as 125.49 beats at
+  100 BPM) and its analysis changes it seconds later, still without a
+  marker at the file's end; `bars` failed with "its warp markers could not
+  be read". The fit now waits up to 20 s for it (`waited_s`), sets the end
+  when the tempo Live then reads gives the length asked (within 0.1 %),
+  and otherwise says what Live read and why it could not be fitted. An
+  unwarped clip (`warping=false`, such as `build_tracks`' stems) is no
+  longer reported as not fitted when Live warped it at the set's tempo.
+- **A Classic Simpler whose notes outlast its sample gets S Loop On** in
+  `build_tracks` (and `build_from_blueprint`): with Glide, runs of
+  overlapping notes count as one note, as Simpler plays them on without
+  restarting the sample; the pitch read faster above C3 is counted.
+  `sample_loop` says so; settings that give S Loop On are kept (a warning
+  when off).
+
+### Added
+
+- **`bpm`, a loop's own tempo**, on `create_audio_clip` and on
+  `build_tracks`' warped audio clips: the clip is warped to the beats that
+  tempo gives the file instead of Live's guess (`file_bpm`). Without
+  `bars` or `bpm` a warped clip's `notes` say its tempo was not given, with
+  the one its file name gives ("pass bpm=153"). `build_from_blueprint`
+  fits a warped audio clip to the blueprint's tempo, and `generate_audio`
+  a generated loop to the tempo its prompt asked for.
+- The fake Utility's Stereo Width is Live's (raw 0 to 2), the fake refuses
+  raw parameter values outside their range (Live's refusal is assumed, not
+  measured), the fake Simpler
+  has the S Loop controls and its sample the file's length, and
+  `fake_live.ANALYSIS_DELAY` stands in for Live's deferred warp analysis.
+
 ## 2.5.2 — 2026-11-26
 
 Server only; the Remote Script is unchanged. Follow-ups from 2.5.1's review.
