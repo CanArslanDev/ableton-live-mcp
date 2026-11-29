@@ -8,26 +8,39 @@ Live 12.4.16.
 ### Fixed
 
 - **Utility's width can be set as "Width"**, the label on its knob: the
-  parameter is "Stereo Width" (Live 12.3 and 12.4.16), and `add_device` and
+  parameter is "Stereo Width" (seen in Live 12.4.16), and `add_device` and
   `build_tracks`' `effects` failed with "No item named 'Width'";
   `set_device_parameter_by_name` takes it too (`renamed` / `parameter`
-  say so). A raw number outside a parameter's range is set as the display
-  value it reads as (Stereo Width is 0 to 2 raw, shown 0 to 400 %, so
-  `{"Width": 300}` is 300 %), and `as_display` says so; it was refused.
+  say so). A number of 10 or more above the raw range of a continuous
+  parameter shown in % is set as that percentage (Stereo Width is 0 to 2
+  raw, shown 0 to 400 %, so `{"Width": 300}` is 300 %), in `add_device`,
+  `build_tracks` and `set_device_parameter_by_name`'s `value` alike, and
+  `as_display` says so (only where it was set). Other numbers stay raw:
+  near the range (2.5 on Stereo Width), on lists and stepped controls
+  they have no single reading.
 - **A new audio clip of a file Live has not analysed yet is fitted after
   the analysis.** Live warps such a clip at the set's tempo by its start
   marker alone (a 75 s loop made at 153 BPM came in as 125.49 beats at
   100 BPM) and its analysis changes it seconds later, still without a
   marker at the file's end; `bars` failed with "its warp markers could not
-  be read". The fit now waits up to 20 s for it (`waited_s`), sets the end
-  when the tempo Live then reads gives the length asked (within 0.1 %),
-  and otherwise says what Live read and why it could not be fitted. An
+  be read". A warped fit of a clip in that state (by one marker, at exactly
+  the set's tempo) now waits for the analysis, up to 20 s per call and per
+  `build_tracks` in all (`waited_s`), also when the length already looks
+  right (a bpm equal to the set's tempo, as blueprints and generated loops
+  pass, was overwritten by the analysis afterwards). It sets the end when
+  the tempo Live then reads gives the length asked (within 0.1 %, read from
+  end_marker), and otherwise says what Live read and why it could not be
+  fitted; a clip Live already read at another tempo, or one played
+  unwarped, is not waited for. An
   unwarped clip (`warping=false`, such as `build_tracks`' stems) is no
   longer reported as not fitted when Live warped it at the set's tempo.
 - **A Classic Simpler whose notes outlast its sample gets S Loop On** in
-  `build_tracks` (and `build_from_blueprint`): with Glide, runs of
-  overlapping notes count as one note, as Simpler plays them on without
-  restarting the sample; the pitch read faster above C3 is counted.
+  `build_tracks` (and `build_from_blueprint`): with Glide on one voice,
+  runs of overlapping notes count as one note, as Simpler plays them on
+  without restarting the sample; each note's pitch reads the file faster
+  above C3. Notes without start_time or duration take the script's
+  defaults; muted notes are left out. `build_tracks` takes a Simpler
+  track's `voices` (build_from_blueprint passes the blueprint's).
   `sample_loop` says so; settings that give S Loop On are kept (a warning
   when off).
 

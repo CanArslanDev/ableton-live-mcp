@@ -357,10 +357,10 @@ def build_spec(blueprint: dict, placed: dict[str, Path], base: Path | None) -> l
     becomes sample_path (its copy) and sample (the copy's name, for Live
     before 12.4, which loads through the browser), audio clips' files
     absolute (a warped one at the blueprint's tempo: a stem of the song); voices
-    stays out (build_from_blueprint sets it after)."""
+    stays in (build_tracks sets it, and judges glide runs by it;
+    build_from_blueprint reads it back)."""
     spec = copy.deepcopy(blueprint["tracks"])
     for track in spec:
-        track.pop("voices", None)
         for clip in track.get("audio_clips") or []:
             clip["file"] = str(resolve(clip["file"], base))
             if clip.get("warping") is True:

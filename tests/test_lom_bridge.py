@@ -1542,7 +1542,7 @@ def test_utility_width_is_its_stereo_width_by_either_name(live_server):
                                                         "settings": {"Width": 300}}]}])
     row = result["tracks"][0]
     assert result["ok"] and not row["problems"], result
-    assert "outside Stereo Width's raw range 0 to 2" in row["as_display"]["Width"]
+    assert "above Stereo Width's raw range 0 to 2: set as 300 %" in row["as_display"]["Width"]
     piano = next(t for t in song.tracks if t.name == "Piano")
     assert width(piano) == "300 %"
     # a number inside the raw range stays raw
@@ -1556,6 +1556,32 @@ def test_utility_width_is_its_stereo_width_by_either_name(live_server):
     sent = call("set_device_parameter_by_name", track="Piano", device="Utility",
                 parameter="Stereo Width", value=0.5)
     assert sent["value"] == 0.5 and width(piano) == "25 %"
+    # value=300 reads as add_device's does
+    sent = call("set_device_parameter_by_name", track="Piano", device="Utility",
+                parameter="Width", value=300)
+    assert sent["new"] == "300 %" and "as_display" in sent
+
+
+def test_a_number_is_read_as_a_percentage_only_where_that_is_plain(live_server):
+    """Review of the fallback: near the raw range (2.5 on Stereo Width, 0..2)
+    a number has no single reading, nor on a stepped control (Glue's Attack);
+    those stay raw and are refused. A display that fails is not reported as
+    set as one."""
+    script, call = live_server
+    bass = script._song.tracks[1]
+
+    def shown(name):
+        param = next(p for p in bass.devices[-1].parameters if p.name == name)
+        return param.str_for_value(param.value)
+
+    result = call("add_device", track="Bass", device="Utility", settings={"Width": 2})
+    assert result["ok"] and "as_display" not in result and shown("Stereo Width") == "400 %"
+    for settings in ({"Width": 2.5}, {"Width": 1e6}, {"Width": -5}):
+        result = call("add_device", track="Bass", device="Utility", settings=settings)
+        assert result["ok"] is False and "as_display" not in result, (settings, result)
+        assert shown("Stereo Width") == "100 %"
+    result = call("add_device", track="Bass", device="Glue Compressor", settings={"Attack": 10})
+    assert result["ok"] is False and "as_display" not in result and shown("Attack") == "1"
 
 
 def test_apply_device_chain_reports_failed_settings_at_the_top(live_server, monkeypatch):
@@ -1916,7 +1942,7 @@ def test_build_tracks_builds_a_set_from_a_spec(live_server):
                                   for t in range(8)]}]},
             {"name": "808 Bass", "instrument": "Operator",
              # the fake Compressor offers the set's own Drums and Bass as sidechain sources
-             "effects": [{"device": "Compressor", "settings": {"Ratio": 4.0}, "sidechain_from": "Drums"}],
+             "effects": [{"device": "Compressor", "settings": {"Ratio": 0.5}, "sidechain_from": "Drums"}],
              "clips": [{"start": 16, "length": 4, "notes": [{"pitch": 24, "start_time": 0, "duration": 4}]}]}]
     result = call("build_tracks", tracks=spec)
     assert [r["track"] for r in result["tracks"]] == ["Kick", "808 Bass"]
@@ -2040,8 +2066,22 @@ def test_build_tracks_loops_a_simpler_whose_notes_outlast_its_sample(live_server
     short = [{"pitch": "C3", "start_time": t, "duration": 1} for t in (0, 2)]
     spec = [
         # five overlapping notes of 0.375 s, one glide run of 1.375 s
-        {"name": "Glide", "instrument": {"sample_path": str(pad)},
+        {"name": "Glide", "instrument": {"sample_path": str(pad)}, "voices": 1,
          "settings": {"Glide Mode": "Glide"}, "clips": [{"start": 0, "length": 4, "notes": run}]},
+        # glide on six voices: the joining was measured on one voice only
+        {"name": "Glide poly", "instrument": {"sample_path": str(pad)},
+         "settings": {"Glide Mode": "Glide"}, "clips": [{"start": 0, "length": 4, "notes": run}]},
+        # a run of 0.5 s at C3 then 0.25 s at C4 reads 0.5 + 0.5 s: it lasts
+        # (by its highest pitch alone it would read 1.5 s)
+        {"name": "Run up", "instrument": {"sample_path": str(pad)}, "voices": 1,
+         "settings": {"Glide Mode": "Glide"}, "clips": [{"start": 0, "length": 4, "notes": [
+             {"pitch": "C3", "start_time": 0, "duration": 1.25},
+             {"pitch": "C4", "start_time": 1, "duration": 0.5}]}]},
+        # notes as the script takes them: start_time 0 and duration 0.25 by
+        # default (they crashed the check), a muted one does not sound
+        {"name": "Defaults", "instrument": {"sample_path": str(pad)},
+         "clips": [{"start": 0, "length": 4, "notes": [
+             {"pitch": 60}, {"pitch": 60, "start_time": 1, "duration": 3, "mute": True}]}]},
         # the same notes restart the sample without glide
         {"name": "Poly", "instrument": {"sample_path": str(pad)},
          "clips": [{"start": 0, "length": 4, "notes": run}]},
@@ -2071,9 +2111,36 @@ def test_build_tracks_loops_a_simpler_whose_notes_outlast_its_sample(live_server
     assert "a glide run of 1.38 s up to C3 reads 1.38 s of a 1.00 s sample" \
         in rows["Glide"]["sample_loop"]
     assert "a note of 0.50 s up to C5 reads 2.00 s" in rows["High"]["sample_loop"]
-    for name in ("Poly", "Short", "Down", "Kept off", "One shot"):
+    assert next(t for t in song.tracks if t.name == "Glide").devices[0].voices == 1
+    for name in ("Poly", "Glide poly", "Run up", "Defaults", "Short", "Down", "Kept off",
+                 "One shot"):
         assert not looped(name) and "sample_loop" not in rows[name], rows[name]
     assert "S Loop Off it goes silent" in rows["Kept off"]["warnings"][0]
+
+
+def test_long_notes_are_judged_on_a_playback_mode_sent_as_an_enum(live_server, tmp_path,
+                                                                  monkeypatch):
+    """The script sends a Live enum as {"$enum", "value"}; Simpler's
+    playback_mode read back as a plain 0 in Live 12.4 (2026-11-26), but
+    either form is Classic."""
+    import numpy as np
+    import soundfile as sf
+    script, call = live_server
+    script._song.tempo = 120.0
+    mode = fake_live.FakeEnum.define("PlaybackMode", ["classic", "one_shot", "slicing"])
+    init = fake_live.FakeSimpler.__init__
+
+    def enum_mode(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        fake_live.FakeObj.__setattr__(self, "playback_mode", mode(0))
+
+    monkeypatch.setattr(fake_live.FakeSimpler, "__init__", enum_mode)
+    pad = tmp_path / "pad.wav"
+    sf.write(pad, np.zeros(44100), 44100)
+    result = call("build_tracks", tracks=[{"name": "Pad", "instrument": {"sample_path": str(pad)},
+                                           "clips": [{"start": 0, "length": 4, "notes": [
+                                               {"pitch": 60, "start_time": 0, "duration": 4}]}]}])
+    assert "sample_loop" in result["tracks"][0], result
 
 
 def test_build_tracks_loads_by_name_where_paths_cannot(live_server, tmp_path, monkeypatch):
