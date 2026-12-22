@@ -40,7 +40,7 @@ from typing import Any
 
 from .reference_runner import log_tail, write_json
 
-REFDISSECT_COMMIT = "ca396895a73873eeedef35b06bfaaa8339f284e6"
+REFDISSECT_COMMIT = "a06b01da34f14a62458b0e04c3af2d8620c7b12c"
 REFDISSECT_URL = ("https://github.com/CanArslanDev/reference-dissector/archive/"
                   f"{REFDISSECT_COMMIT}.zip")
 REFDISSECT_PYTHON = "3.12"  # refdissect needs 3.11+; the server runs on 3.10 too
@@ -49,7 +49,7 @@ RUNNER = Path(__file__).with_name("reference_runner.py")
 DISSECT_STEPS = ("separate", "analyze", "melodic", "match", "fit-808", "plan", "blueprint")
 # Each step's share of a job's progress, and its seconds on a 128 s song: a
 # dissect_reference job on an Apple M4 with the environments and models
-# already set up (2026-12-22, refdissect ca39689), 98 s in all (224 s with
+# already set up (2026-12-22, refdissect a06b01d), 98 s in all (224 s with
 # f907dd2, on 126 s). A first run also sets the environments up and downloads
 # the models: minutes more.
 WEIGHTS = {"separate": 0.11, "analyze": 0.41, "melodic": 0.07, "match": 0.09, "fit-808": 0.28,
