@@ -40,23 +40,23 @@ from typing import Any
 
 from .reference_runner import log_tail, write_json
 
-REFDISSECT_COMMIT = "f907dd282249b2f6c9ba9d33a9130e9a52bbcac4"
+REFDISSECT_COMMIT = "04981c3752e113fa4f448ba8f4201e69158db786"
 REFDISSECT_URL = ("https://github.com/CanArslanDev/reference-dissector/archive/"
                   f"{REFDISSECT_COMMIT}.zip")
 REFDISSECT_PYTHON = "3.12"  # refdissect needs 3.11+; the server runs on 3.10 too
 RUNNER = Path(__file__).with_name("reference_runner.py")
 
 DISSECT_STEPS = ("separate", "analyze", "melodic", "match", "fit-808", "plan", "blueprint")
-# Each step's share of a job's progress, and its seconds on a 126 s song:
-# a dissect_reference job of PIRAMIT on an Apple M4 with the environments and
-# models already set up (2026-11-16, refdissect f907dd2), 224 s in all. The
-# first run took 442 s: separate 111 (setup and model download), analyze 181,
-# melodic 68 (Basic Pitch's environment), the rest as here.
-WEIGHTS = {"separate": 0.06, "analyze": 0.53, "melodic": 0.05, "match": 0.14, "fit-808": 0.21,
-           "plan": 0.01, "blueprint": 0.0}
-TYPICAL_S = {"separate": 14, "analyze": 118, "melodic": 10, "match": 32, "fit-808": 46, "plan": 3,
+# Each step's share of a job's progress, and its seconds on a 128 s song: a
+# dissect_reference job on an Apple M4 with the environments and models
+# already set up (2026-12-22, refdissect 04981c3), 98 s in all (224 s with
+# f907dd2, on 126 s). A first run also sets the environments up and downloads
+# the models: minutes more.
+WEIGHTS = {"separate": 0.11, "analyze": 0.41, "melodic": 0.07, "match": 0.09, "fit-808": 0.28,
+           "plan": 0.03, "blueprint": 0.01}
+TYPICAL_S = {"separate": 11, "analyze": 40, "melodic": 7, "match": 8, "fit-808": 27, "plan": 3,
              "blueprint": 2}
-TYPICAL_SONG_S = 126.0
+TYPICAL_SONG_S = 128.0
 # refdissect commands a job may meet missing in an older refdissect: skipped, not failed
 OPTIONAL_STEPS = {"blueprint"}
 INDEX_STEPS = ("inventory", "index", "index-808")
@@ -617,6 +617,13 @@ def plan_summary(work: Path, record: dict | None = None) -> dict:
     melodic = {stem: len(t.get("notes") or []) for stem, t in plan["tracks"].get("melodic", {}).items()}
     if melodic:
         out["melodic_notes"] = melodic
+    # how like its stem each melody sounds on the stem's own notes, 1 the stem itself: under 0.6 the notes are far off
+    like = {stem: t["like_stem"] for stem, t in plan["tracks"].get("melodic", {}).items()
+            if t.get("like_stem") is not None}
+    if like:
+        out["melody_like_stem"] = like
+    if drums.get("left_out"):  # sounds that were heard and play nowhere, and why
+        out["left_out"] = [{k: s.get(k) for k in ("role", "hits", "reason")} for s in drums["left_out"]]
     files: dict[str, Any] = {"plan": str(work / "plan.json")}
     blueprint = work / "blueprint.json"
     files["blueprint"] = str(blueprint) if blueprint.is_file() else None
