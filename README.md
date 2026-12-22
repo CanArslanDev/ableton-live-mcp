@@ -138,15 +138,15 @@ beat_this, Basic Pitch); then it works offline. Data goes to
 `~/Music/Ableton MCP/Reference Dissector/` (the library index in `library/`,
 one folder per song, named after its file), job records to `~/.ableton-mcp/jobs/`. The result is a
 [blueprint](docs/blueprint-v1.md), a JSON format anything can write.
-Measured on macOS with Apple Silicon only; 16 GB of RAM recommended (an
-analysis peaks at about 2 GB). Needs Live 12.4 to load samples by path
+Measured on macOS with Apple Silicon only; 16 GB of RAM recommended (a
+3½-minute song peaks at about 4 GB). Needs Live 12.4 to load samples by path
 (earlier versions go through the browser by file name). In Live 12.4.16 a
 whole song's blueprint (10 tracks, 1,881 notes) built in about 7 seconds
 and recorded the same, sample for sample, as reference-dissector's own build.
-The jobs ran the pinned refdissect for real on 2026-11-16: the library index
-took 34 seconds for 12,093 sounds; a 2-minute song took 7.4 minutes the first
-time (setup included) and 3.7 the next, and its blueprint built in Live
-12.4.16 in under 5 seconds with clean read-backs.
+The jobs ran for real: the library index took 34 seconds for 12,093 sounds
+(2026-11-16); with the refdissect pinned now a 2-minute song takes about 1.6
+minutes once its environments are set up (2026-12-22), and its blueprint
+builds in Live 12.4.16 in under 10 seconds with clean read-backs.
 
 To turn the full profile on:
 

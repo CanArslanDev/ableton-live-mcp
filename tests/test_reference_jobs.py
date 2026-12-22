@@ -683,3 +683,21 @@ def test_a_runner_alive_but_silent_is_lost_and_holds_the_machine(tmp_path, monke
     finally:
         sleeper.kill()
         sleeper.wait()
+
+
+def test_the_summary_says_what_was_left_out_and_how_right_the_melody_is(tmp_path):
+    """refdissect from 04981c3 on: the sounds no pad plays, with the reason,
+    and each melodic track's likeness to its stem; a plan without them, and
+    a vocal track without a likeness, say nothing."""
+    plan = json.loads((FIXTURES / "short-beat.plan.json").read_text())
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    before = jobs.plan_summary(tmp_path)
+    assert "left_out" not in before and "melody_like_stem" not in before
+    plan["tracks"]["drums"]["left_out"] = [{"template": "sound_4", "role": "kick", "hits": 4, "ncc": 0.46,
+                                            "closest": "a.wav", "reason": "too few hits"}]
+    plan["tracks"]["melodic"] = {"other": {"notes": [{}], "instrument": "own", "like_stem": 0.8},
+                                 "vocals": {"notes": [{}, {}], "instrument": "Drift"}}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    found = jobs.plan_summary(tmp_path)
+    assert found["left_out"] == [{"role": "kick", "hits": 4, "reason": "too few hits"}]
+    assert found["melody_like_stem"] == {"other": 0.8} and found["melodic_notes"] == {"other": 1, "vocals": 2}

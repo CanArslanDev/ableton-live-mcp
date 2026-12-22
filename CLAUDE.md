@@ -1028,13 +1028,19 @@ Not verified in Live (check each in a scratch set before claiming it):
   with `want`/`live`/`same`, `volumes.held_by_text`/`not_held`, `files`,
   `excerpt`, `ok`). These are an interface: change one only with
   refdissect, and say so in the CHANGELOG.
-- The jobs ran the pinned refdissect (f907dd2) for real on 2026-11-16, on
-  an Apple M4: `index_sound_library` indexed 12,093 sounds in 33.8 s;
+- The pin moved to refdissect 04981c3 (its audit of December 2026) on
+  2026-12-22. A `dissect_reference` job of a 128 s song ran for real on an
+  Apple M4 with it: 135 s the first time, 98 s on a copy (`TYPICAL_S`), and
+  its blueprint validates; a build with that refdissect in Live 12.4.16
+  read back clean. Its melodic tracks sit on Drum Racks of the stem's own
+  notes, a pad per pitch in classic mode, muted.
+- The jobs ran the refdissect pinned before (f907dd2) for real on 2026-11-16,
+  on an Apple M4: `index_sound_library` indexed 12,093 sounds in 33.8 s;
   `dissect_reference` took PIRAMIT (a 126 s mp3) apart in 442 s the first
   time (uv set up the environments, Demucs and Basic Pitch were fetched)
   and in 224 s on a copy afterwards, with the same plan (565 drum notes on
   11 pads, 95 808 notes, 553 and 499 melodic notes, 8 sections).
-  `TYPICAL_S` and `INDEX_TYPICAL_S` are those runs. Then
+  `INDEX_TYPICAL_S` is that run. Then
   `build_from_blueprint(blueprint=<job id>)` built it in Live 12.4.16 in
   under 5 s with every read-back clean (12 samples, 11 pad Volumes as
   numbers, 8 locators exact, 4/4 and the tempo), and the four unwarped
