@@ -846,7 +846,7 @@ def test_a_clip_live_read_near_the_sets_tempo_is_not_waited_for(empty_live, tmp_
     call = empty_live
     song = call.simulator.song
     song.tempo = 153.0
-    monkeypatch.setattr(extended_tools, "WARP_WAIT_S", 1.0)
+    monkeypatch.setattr(extended_tools, "WARP_WAIT_S", 20.0)  # a wait would show, and not a slow machine
     monkeypatch.setattr(extended_tools, "WARP_POLL_S", 0.05)
     loop = _loop(tmp_path, "stem.wav", 153.0, 16.0)
     monkeypatch.setitem(fake_live.ANALYSIS_DELAY, str(loop), 0.0)  # analysed already
@@ -855,7 +855,7 @@ def test_a_clip_live_read_near_the_sets_tempo_is_not_waited_for(empty_live, tmp_
     result = call("build_tracks", tracks=[{"name": "S", "kind": "audio", "audio_clips": [
         {"file": str(loop), "warping": True, "bpm": 153}]}])
     row = result["tracks"][0]
-    assert time.monotonic() - began < 0.8 and result["ok"], result
+    assert time.monotonic() - began < 10 and result["ok"], result
     assert "audio_clip_notes" not in row, row
     assert row["audio_clips"][0]["end_time"] == 16.0
 
@@ -871,14 +871,15 @@ def test_a_fit_does_not_wait_where_nothing_will_change(empty_live, tmp_path, mon
     song.tempo = 100.0
     index = _audio_track(song)
     monkeypatch.setattr(extended_tools, "WARP_POLL_S", 0.05)
-    monkeypatch.setattr(extended_tools, "WARP_WAIT_S", 1.0)
+    monkeypatch.setattr(extended_tools, "WARP_WAIT_S", 20.0)  # a wait would show, and not a slow machine
     read = _loop(tmp_path, "read.wav", 153.0, 16.0)
     monkeypatch.setitem(fake_live.ANALYSIS_DELAY, str(read), 0.0)  # analysed at once
     monkeypatch.setitem(fake_live.FILE_TEMPOS, str(read), 76.5)
     began = time.monotonic()
     report, _clip = _made(song, index, read, bpm=153)
-    assert time.monotonic() - began < 0.8 and "waited_s" not in report, report
+    assert time.monotonic() - began < 10 and "waited_s" not in report, report
     assert "at 76.50 BPM" in report["errors"][0]
+    monkeypatch.setattr(extended_tools, "WARP_WAIT_S", 1.0)
     clips = []
     for k in range(3):
         loop = _loop(tmp_path, f"l{k}.wav", 153.0, 16.0)
