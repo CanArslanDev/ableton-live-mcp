@@ -7,9 +7,10 @@ Live 12.4.16.
 
 ### Changed
 
-- **The reference jobs run reference-dissector 04981c3** (was f907dd2, of
+- **The reference jobs run reference-dissector ca39689** (was f907dd2, of
   16 November): no drum sound is dropped without a reason, 808 notes that
-  hold or change pitch are read right, songs without an 808 work, and each
+  hold or change pitch are read right, songs without an 808 work, a clap
+  layered under a snare gets its own pad, and each
   melodic track plays notes cut from its own stem (muted) instead of Drift.
   A 128 s song takes 98 s on an Apple M4 (224 s for 126 s before).
   `reference_job`'s summary also says which sounds were left out and why
