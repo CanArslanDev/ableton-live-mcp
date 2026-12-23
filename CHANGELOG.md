@@ -7,7 +7,7 @@ Live 12.4.16.
 
 ### Changed
 
-- **The reference jobs run reference-dissector a06b01d** (was f907dd2, of
+- **The reference jobs run reference-dissector 76bd518** (was f907dd2, of
   16 November): no drum sound is dropped without a reason, 808 notes that
   hold or change pitch are read right, songs without an 808 work, a clap
   layered under a snare gets its own pad, and each
