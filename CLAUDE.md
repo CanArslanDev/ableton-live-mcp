@@ -1028,7 +1028,7 @@ Not verified in Live (check each in a scratch set before claiming it):
   with `want`/`live`/`same`, `volumes.held_by_text`/`not_held`, `files`,
   `excerpt`, `ok`). These are an interface: change one only with
   refdissect, and say so in the CHANGELOG.
-- The pin moved to refdissect a06b01d (its audit of December 2026) on
+- The pin moved to refdissect 76bd518 (its audit of December 2026) on
   2026-12-22. A `dissect_reference` job of a 128 s song ran for real on an
   Apple M4 with it: 135 s the first time, 98 s on a copy (`TYPICAL_S`), and
   its blueprint validates; a build with that refdissect in Live 12.4.16
